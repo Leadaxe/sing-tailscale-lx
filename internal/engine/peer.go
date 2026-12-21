@@ -2,6 +2,7 @@ package engine
 
 import (
 	"net/netip"
+	"sync/atomic"
 
 	"github.com/sagernet/sing-tailscale/internal/transport"
 	"github.com/sagernet/sing-tailscale/internal/tunnel"
@@ -13,8 +14,9 @@ import (
 )
 
 type peerState struct {
-	path   *transport.Peer
-	tunnel tunnel.Peer
+	path      *transport.Peer
+	tunnel    tunnel.Peer
+	exitStack atomic.Bool
 }
 
 func (s *Session) isLocalAddress(destination netip.Addr) bool {

@@ -82,7 +82,7 @@ func (p *Peer) Stats(active bool) Stats {
 	return Stats{TxBytes: p.tx.Load(), RxBytes: p.rx.Load(), Active: active}
 }
 
-func (t *Tunnel) Inbound(peer *Peer, packets []*buf.Buffer) []*buf.Buffer {
+func (t *Tunnel) Inbound(peer *Peer, packets []*buf.Buffer, exit bool) []*buf.Buffer {
 	view := peer.view.Load()
 	accepted := packets[:0]
 	for _, buffer := range packets {
@@ -100,16 +100,21 @@ func (t *Tunnel) Inbound(peer *Peer, packets []*buf.Buffer) []*buf.Buffer {
 			}
 			p.rewriteAddress(false, local)
 		}
-		if t.accept(view, &p) {
-			accepted = append(accepted, buffer)
-		} else {
+		if exit {
+			if view.UnsignedPeerAPIOnly || !owns(view.network.Addresses, p.destination.Addr()) {
+				buffer.Release()
+				continue
+			}
+		} else if !t.accept(view, &p) {
 			buffer.Release()
+			continue
 		}
+		accepted = append(accepted, buffer)
 	}
 	return accepted
 }
 
-func (t *Tunnel) Outbound(peer *Peer, buffer *buf.Buffer) wireguard.Verdict {
+func (t *Tunnel) Outbound(peer *Peer, buffer *buf.Buffer, exit bool) wireguard.Verdict {
 	p, valid := parsePacket(buffer.Bytes())
 	if !valid {
 		return wireguard.Drop
@@ -118,7 +123,7 @@ func (t *Tunnel) Outbound(peer *Peer, buffer *buf.Buffer) wireguard.Verdict {
 	if owns(view.network.Addresses, p.destination.Addr()) {
 		return wireguard.Unmatched
 	}
-	if p.protocol == udp && !p.continuation {
+	if !exit && p.protocol == udp && !p.continuation {
 		t.filter.udp.Store(udpFlow{p.destination, p.source}, view.Key)
 	}
 	if source := masquerade(view.Config, p.source.Addr()); source.IsValid() && owns(view.network.Addresses, p.source.Addr()) {

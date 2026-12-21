@@ -26,6 +26,7 @@ type node struct {
 	lockError   error
 	view        networkView
 	exit        string
+	exitStacks  map[string]*exitStack
 
 	session     *engine.Session
 	nodeKey     key.NodePublic
@@ -203,6 +204,7 @@ func (n *node) handle(event controlclient.Event, suspended bool) {
 
 func (n *node) revoke(state string, err error) {
 	n.view = emptyView()
+	n.pruneExitStacks(&n.view)
 	if n.session != nil {
 		n.session.Suspend()
 		if clearErr := n.session.Update(engine.Config{}); clearErr != nil {
@@ -232,9 +234,20 @@ func (n *node) apply(network *control.NetworkMap, exit string, online bool) erro
 	if err != nil {
 		return E.Cause(err, "compile network map")
 	}
+	n.pruneExitStacks(&next.view)
 	if online {
 		if err = n.session.Update(next.session); err != nil {
 			return E.Cause(err, "configure tunnel")
+		}
+		for id, stack := range n.exitStacks {
+			peer := next.view.peersByID[id]
+			if peer == nil {
+				continue
+			}
+			err = stack.link.Attach(n.session, peer.Key, stack.WriteInboundBuffers)
+			if err != nil {
+				return E.Cause(err, "update exit node ", id)
+			}
 		}
 		if err = n.configure(next.device); err != nil {
 			return E.Cause(err, "configure interface")

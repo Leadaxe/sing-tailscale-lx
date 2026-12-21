@@ -66,14 +66,15 @@ func New(options Options) (*Session, error) {
 		FrontHeadroom: transport.PacketFrontHeadroom - wireguard.HeaderSize,
 		RearHeadroom:  transport.PacketRearHeadroom - wireguard.Tailroom,
 		WriteInbound: func(peer *wireguard.Peer[*peerState], packets []*buf.Buffer) error {
-			accepted := s.tunnel.Inbound(&peer.State().tunnel, packets)
+			accepted := s.tunnel.Inbound(&peer.State().tunnel, packets, false)
 			if len(accepted) == 0 {
 				return nil
 			}
 			return s.writeInbound(accepted)
 		},
 		PrepareOutbound: func(peer *wireguard.Peer[*peerState], packet *buf.Buffer) wireguard.Verdict {
-			return s.tunnel.Outbound(&peer.State().tunnel, packet)
+			exit := peer.State().exitStack.Load() && s.device.Lookup(tun.PacketDestination(packet.Bytes())) != peer
+			return s.tunnel.Outbound(&peer.State().tunnel, packet, exit)
 		},
 		NewOutboundQueue: func(write func([]*buf.Buffer)) io.Closer {
 			return options.NewOutboundQueue(write)

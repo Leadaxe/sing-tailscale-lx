@@ -95,6 +95,7 @@ func (n *node) suspend() {
 func (n *node) leave() {
 	n.pending, n.retry = nil, nil
 	n.view = emptyView()
+	n.pruneExitStacks(&n.view)
 	if n.session != nil {
 		if err := n.session.Close(); err != nil {
 			n.runtime.Logger.Warn(E.Cause(err, "close tunnel"))
@@ -128,6 +129,13 @@ func (n *node) configure(config InterfaceConfig) error {
 	err := n.runtime.Configure(config)
 	if err != nil {
 		return err
+	}
+	if !slices.Equal(n.device.Addresses, config.Addresses) {
+		for id, stack := range n.exitStacks {
+			if err := stack.UpdateAddresses(config.Addresses); err != nil {
+				return E.Cause(err, "update addresses for exit node ", id)
+			}
+		}
 	}
 	n.device = config
 	var services []control.Service
