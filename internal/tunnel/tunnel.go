@@ -45,6 +45,18 @@ type peerView struct {
 	disco   DiscoPeer
 }
 
+type Stack interface {
+	HasEndpoint(protocol uint8, local, remote netip.AddrPort) bool
+}
+
+type InboundVerdict uint8
+
+const (
+	InboundDrop InboundVerdict = iota
+	InboundDevice
+	InboundStack
+)
+
 type Stats struct {
 	TxBytes int64
 	RxBytes int64
@@ -84,34 +96,32 @@ func (p *Peer) Stats(active bool) Stats {
 	return Stats{TxBytes: p.tx.Load(), RxBytes: p.rx.Load(), Active: active}
 }
 
-func (t *Tunnel) Inbound(peer *Peer, packets []*buf.Buffer) []*buf.Buffer {
+func (t *Tunnel) Inbound(peer *Peer, buffer *buf.Buffer, routed bool, stack Stack) InboundVerdict {
 	view := peer.view.Load()
-	accepted := packets[:0]
-	for _, buffer := range packets {
-		p, valid := parsePacket(buffer.Bytes())
-		if !valid || owns(view.network.Addresses, p.source.Addr()) {
-			buffer.Release()
-			continue
-		}
-		peer.rx.Add(int64(buffer.Len()))
-		if target := p.destination.Addr(); target == masquerade(view.Config, target) {
-			local := view.network.localAddress(target)
-			if !local.IsValid() {
-				buffer.Release()
-				continue
-			}
-			p.rewriteAddress(false, local)
-		}
-		if t.accept(view, &p) {
-			accepted = append(accepted, buffer)
-		} else {
-			buffer.Release()
-		}
+	p, valid := parsePacket(buffer.Bytes())
+	if !valid || owns(view.network.Addresses, p.source.Addr()) {
+		return InboundDrop
 	}
-	return accepted
+	peer.rx.Add(int64(buffer.Len()))
+	if target := p.destination.Addr(); target == masquerade(view.Config, target) {
+		local := view.network.localAddress(target)
+		if !local.IsValid() {
+			return InboundDrop
+		}
+		p.rewriteAddress(false, local)
+	}
+	switch {
+	case stack != nil && !view.UnsignedPeerAPIOnly && owns(view.network.Addresses, p.destination.Addr()) &&
+		(!routed || t.filter.ownedByStack(stack, view.Key, &p)):
+		return InboundStack
+	case routed && t.accept(view, &p):
+		return InboundDevice
+	default:
+		return InboundDrop
+	}
 }
 
-func (t *Tunnel) Outbound(peer *Peer, buffer *buf.Buffer) wireguard.Verdict {
+func (t *Tunnel) Outbound(peer *Peer, buffer *buf.Buffer, routed bool) wireguard.Verdict {
 	p, valid := parsePacket(buffer.Bytes())
 	if !valid {
 		return wireguard.Drop
@@ -121,7 +131,12 @@ func (t *Tunnel) Outbound(peer *Peer, buffer *buf.Buffer) wireguard.Verdict {
 		return wireguard.Unmatched
 	}
 	if p.protocol == udp && !p.continuation {
-		t.filter.udp.Store(udpFlow{p.destination, p.source}, view.Key)
+		flow := udpFlow{p.destination, p.source}
+		if routed {
+			t.filter.udp.Store(flow, view.Key)
+		} else {
+			t.filter.udp.Delete(flow)
+		}
 	}
 	if source := masquerade(view.Config, p.source.Addr()); source.IsValid() && owns(view.network.Addresses, p.source.Addr()) {
 		p.rewriteAddress(true, source)

@@ -78,6 +78,7 @@ type StartOptions struct {
 	Configure        func(InterfaceConfig) error
 	WriteInbound     func([]*buf.Buffer) error
 	NewOutboundQueue func(func([]*buf.Buffer)) *tun.OutboundQueue
+	NewExitNodeStack func(addresses []netip.Prefix, write func([]*buf.Buffer)) (ExitNodeStack, error)
 }
 
 type Client struct {
@@ -208,6 +209,7 @@ func (c *Client) Start(ctx context.Context, options StartOptions) error {
 		discoKey:    disco,
 		view:        emptyView(),
 		exit:        c.options.ExitNode,
+		exitStacks:  engine.ExitStacks{New: options.NewExitNodeStack},
 		client:      c,
 		peerAPIPort: c.peerAPIPort,
 		disableIPv6: c.options.SystemInterface && !systemIPv6Available(),

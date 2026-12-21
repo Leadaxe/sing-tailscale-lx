@@ -67,20 +67,16 @@ func New(options Options) (*Session, error) {
 		MTU:           int(options.Transport.MTU),
 		FrontHeadroom: transport.PacketFrontHeadroom - wireguard.HeaderSize,
 		RearHeadroom:  transport.PacketRearHeadroom - wireguard.Tailroom,
-		WriteInbound: func(peer *wireguard.Peer[*peerState], packets []*buf.Buffer) error {
-			accepted := s.tunnel.Inbound(&peer.State().tunnel, packets)
-			if len(accepted) == 0 {
-				return nil
-			}
-			return s.writeInbound(accepted)
+		WriteInbound: func(peer *Peer, packets []*buf.Buffer) error {
+			return s.deliver(peer.State(), packets, true)
 		},
-		PrepareOutbound: func(peer *wireguard.Peer[*peerState], packet *buf.Buffer, _ bool) wireguard.Verdict {
-			return s.tunnel.Outbound(&peer.State().tunnel, packet)
+		PrepareOutbound: func(peer *Peer, packet *buf.Buffer, routed bool) wireguard.Verdict {
+			return s.tunnel.Outbound(&peer.State().tunnel, packet, routed)
 		},
 		NewOutboundQueue: func(write func([]*buf.Buffer)) io.Closer {
 			return options.NewOutboundQueue(write)
 		},
-		NewPeer: func(*wireguard.Peer[*peerState]) *peerState { return new(peerState) },
+		NewPeer: func(*Peer) *peerState { return new(peerState) },
 	})
 	if err != nil {
 		return nil, err
@@ -89,6 +85,34 @@ func New(options Options) (*Session, error) {
 	s.paths = transport.New(options.Transport)
 	s.tunnel = tunnel.New(device, options.Transport.DiscoKey.Public())
 	return s, nil
+}
+
+func (s *Session) deliver(peer *peerState, packets []*buf.Buffer, routed bool) error {
+	exit := peer.exit.Load()
+	var stack tunnel.Stack
+	if exit != nil {
+		stack = exit
+	}
+	accepted := packets[:0]
+	var exitPackets []*buf.Buffer
+	for _, packet := range packets {
+		switch s.tunnel.Inbound(&peer.tunnel, packet, routed, stack) {
+		case tunnel.InboundDevice:
+			accepted = append(accepted, packet)
+		case tunnel.InboundStack:
+			exitPackets = append(exitPackets, packet)
+		case tunnel.InboundDrop:
+			packet.Release()
+		}
+	}
+	var err error
+	if len(accepted) > 0 {
+		err = s.writeInbound(accepted)
+	}
+	if len(exitPackets) > 0 {
+		err = E.Errors(err, exit.WriteInboundBuffers(exitPackets))
+	}
+	return err
 }
 
 func (s *Session) Resume() error {
@@ -140,7 +164,7 @@ func (s *Session) Update(config Config) error {
 			peers[i].OnSession = s.tunnel.DiscoAdvertisement(network, p)
 		}
 	}
-	err := s.device.SetPeers(peers, func(index int, entry *wireguard.Peer[*peerState]) {
+	err := s.device.SetPeers(peers, func(index int, entry *Peer) {
 		state := entry.State()
 		state.path = paths[index]
 		state.tunnel.Configure(network, &config.Transport.Peers[index], state.path)
