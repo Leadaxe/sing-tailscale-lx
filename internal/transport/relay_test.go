@@ -57,27 +57,20 @@ func TestPeerRelay(t *testing.T) {
 	region := &derp.Region{RegionID: 1, Nodes: []*derp.Node{{Name: "local", RegionID: 1, HostName: address.Addr().String(), DERPPort: int(address.Port()), STUNPort: -1}}}
 	regions := &derp.Map{Regions: map[int]*derp.Region{1: region}}
 
-	relaySocket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	reservation, err := net.ListenUDP("udp", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { relaySocket.Close() })
-	relayAddress := relaySocket.LocalAddr().(*net.UDPAddr).AddrPort()
-	relayPort := relayAddress.Port()
+	relayPort := reservation.LocalAddr().(*net.UDPAddr).AddrPort().Port()
+	reservation.Close()
+	relayAddress := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), relayPort)
 	newNode := func(relay bool) *relayNode {
 		t.Helper()
-		listener := net.ListenConfig{Control: control.DisableUDPNetReset()}
 		env := transport.Environment{
 			Logger:          logger.NOP(),
 			DERPDialer:      N.SystemDialer,
 			TLSConfig:       &tls.Config{RootCAs: roots},
 			InterfaceFinder: control.NewDefaultInterfaceFinder(),
-		}
-		env.ListenPacket = func(ctx context.Context, network string, address netip.AddrPort) (net.PacketConn, error) {
-			if network == "udp4" && address.Port() == relayPort && relay {
-				return relaySocket, nil
-			}
-			return listener.ListenPacket(ctx, network, address.String())
 		}
 		opt := transport.Options{
 			Context:         ctx,
@@ -118,7 +111,7 @@ func TestPeerRelay(t *testing.T) {
 			probe, stop := context.WithTimeout(ctx, 200*time.Millisecond)
 			pong, err := src.Ping(probe, dst.config.Key)
 			stop()
-			if err == nil && (viaRelay && pong.Endpoint == relayAddress || !viaRelay && pong.DERPRegionID == 1) {
+			if err == nil && (viaRelay && pong.Endpoint.Port() == relayPort || !viaRelay && pong.DERPRegionID == 1) {
 				return
 			}
 			select {

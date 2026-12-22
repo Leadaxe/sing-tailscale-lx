@@ -64,7 +64,8 @@ func newRelayServer(port uint16, static []netip.AddrPort) *relayServer {
 	}
 }
 
-func (r *relayServer) resume(ctx context.Context, env Environment, maxPacketSize int) error {
+func (r *relayServer) resume(ctx context.Context, transport *Transport, maxPacketSize int) error {
+	env := transport.env
 	sockets, err := env.listenPair(ctx, r.listenPort, r.port, maxPacketSize, 0)
 	if err != nil {
 		return err
@@ -75,9 +76,12 @@ func (r *relayServer) resume(ctx context.Context, env Environment, maxPacketSize
 	r.expire(time.Now())
 	for _, socket := range sockets {
 		if socket != nil {
-			r.wait.Go(func() {
-				if err := r.read(socket, maxPacketSize); ctx.Err() == nil {
+			socket.StartReaders(&r.wait, func(socket *udp.Socket) {
+				if err := r.read(socket, maxPacketSize); ctx.Err() == nil && !socket.Closed() {
 					env.Logger.Warn("receive UDP relay: ", err)
+					if env.UDPDetour == nil {
+						transport.rebindAfter(ctx, 0)
+					}
 				}
 			})
 		}

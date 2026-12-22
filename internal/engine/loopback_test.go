@@ -32,39 +32,31 @@ type loopbackNode struct {
 func newNode(t *testing.T, ipv4, ipv6 string, hybrid bool) *loopbackNode {
 	t.Helper()
 	nodeKey, discoKey := key.NewNode(), key.NewDisco()
+	reservation, err := net.ListenUDP("udp", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := reservation.LocalAddr().(*net.UDPAddr).AddrPort().Port()
+	reservation.Close()
 	addresses := []netip.Prefix{netip.MustParsePrefix(ipv4), netip.MustParsePrefix(ipv6)}
 	n := &loopbackNode{
 		peer: peer.Config{
 			Key: nodeKey.Public(), DiscoKey: discoKey.Public(),
 			Addresses: addresses, AllowedIPs: addresses, Hybrid: hybrid, AdvertiseDiscoKey: true,
+			Endpoints: []netip.AddrPort{netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port)},
 		},
 		packets: make(chan []byte, 8),
 	}
-	environment := transport.Environment{
-		Logger:          logger.NOP(),
-		InterfaceFinder: control.NewDefaultInterfaceFinder(),
-	}
-	environment.ListenPacket = func(_ context.Context, network string, address netip.AddrPort) (net.PacketConn, error) {
-		ip := net.IPv4(127, 0, 0, 1)
-		if network == "udp6" {
-			ip = net.IPv6loopback
-		}
-		socket, err := net.ListenUDP(network, &net.UDPAddr{IP: ip, Port: int(address.Port())})
-		if err != nil {
-			return nil, err
-		}
-		if network == "udp4" {
-			n.peer.Endpoints = []netip.AddrPort{socket.LocalAddr().(*net.UDPAddr).AddrPort()}
-		}
-		return socket, nil
-	}
-	var err error
 	n.Session, err = engine.New(engine.Options{
 		Transport: transport.Options{
-			Environment:     environment,
+			Environment: transport.Environment{
+				Logger:          logger.NOP(),
+				InterfaceFinder: control.NewDefaultInterfaceFinder(),
+			},
 			Context:         t.Context(),
 			PrivateKey:      nodeKey,
 			DiscoKey:        discoKey,
+			ListenPort:      port,
 			OnNetworkChange: func(transport.NetworkInfo) {},
 		},
 		WriteInbound: func(batch []*buf.Buffer) error {

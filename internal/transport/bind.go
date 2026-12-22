@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/sagernet/sing-wireguard/udp"
 	E "github.com/sagernet/sing/common/exceptions"
 )
 
@@ -23,7 +24,7 @@ func (t *Transport) Rebind() error {
 	mtu := max(t.mtu, min(local.mtu, maxDiscoProbeSize))
 	ctx, cancel := context.WithCancel(t.ctx)
 	if t.relay != nil {
-		if err := t.relay.resume(ctx, t.env, mtu); err != nil {
+		if err := t.relay.resume(ctx, t, mtu); err != nil {
 			cancel()
 			return E.Cause(err, "listen for peer relay")
 		}
@@ -58,7 +59,7 @@ func (t *Transport) Rebind() error {
 	t.network.rebind(active)
 	for _, socket := range sockets {
 		if socket != nil {
-			t.wait.Go(func() { t.readUDP(active, socket, mtu) })
+			socket.StartReaders(&t.wait, func(socket *udp.Socket) { t.readUDP(active, socket, mtu) })
 		}
 	}
 	return nil

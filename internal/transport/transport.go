@@ -12,6 +12,7 @@ import (
 	"github.com/sagernet/sing-tailscale/internal/peer"
 	"github.com/sagernet/sing-tailscale/key"
 	"github.com/sagernet/sing-wireguard"
+	"github.com/sagernet/sing-wireguard/udp"
 	"github.com/sagernet/sing/common/control"
 	"github.com/sagernet/sing/common/logger"
 	N "github.com/sagernet/sing/common/network"
@@ -29,6 +30,7 @@ type Environment struct {
 	Lookup          func(context.Context, string) ([]netip.Addr, error)
 	TLSConfig       *tls.Config
 	ListenPacket    func(context.Context, string, netip.AddrPort) (net.PacketConn, error)
+	UDPListener     udp.Listener
 	UDPDetour       N.Dialer
 	InterfaceFinder control.InterfaceFinder
 	DefaultGateway  func() netip.Addr

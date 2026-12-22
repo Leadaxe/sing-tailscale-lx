@@ -37,13 +37,13 @@ func (env Environment) listenPair(ctx context.Context, configured, previous uint
 		return pair, nil
 	}
 	if configured == 0 && previous != 0 {
-		pair, err := udp.ListenPair(ctx, env.ListenPacket, previous, options, false)
+		pair, err := udp.ListenPair(ctx, env.UDPListener, env.Logger, previous, options, false)
 		if err == nil {
 			return pair, nil
 		}
 		env.Logger.Debug(E.Cause(err, "reuse UDP port ", previous))
 	}
-	return udp.ListenPair(ctx, env.ListenPacket, configured, options, true)
+	return udp.ListenPair(ctx, env.UDPListener, env.Logger, configured, options, true)
 }
 
 func (s sockets) port() uint16 {
@@ -124,7 +124,7 @@ func (t *Transport) readUDP(active *binding, socket *udp.Socket, mtu int) {
 			if N.IsPacketTooBig(err) {
 				continue
 			}
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || socket.Closed() {
 				return
 			}
 			t.env.Logger.Debug(E.Cause(err, "read peer traffic"))
