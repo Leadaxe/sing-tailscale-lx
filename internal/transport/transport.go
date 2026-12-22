@@ -11,7 +11,9 @@ import (
 	"github.com/sagernet/sing-tailscale/derp"
 	"github.com/sagernet/sing-tailscale/internal/peer"
 	"github.com/sagernet/sing-tailscale/key"
+	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing-wireguard"
+	"github.com/sagernet/sing-wireguard/udp"
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/control"
 	E "github.com/sagernet/sing/common/exceptions"
@@ -25,19 +27,42 @@ const (
 )
 
 type Environment struct {
-	Logger           logger.ContextLogger
-	DERPDialer       N.Dialer
-	DirectDialer     N.Dialer
-	Lookup           func(context.Context, string) ([]netip.Addr, error)
-	TLSConfig        *tls.Config
-	InterfaceFinder  control.InterfaceFinder
-	UDPDetour        N.Dialer
-	GatewayAddresses func(context.Context, int) ([]netip.Addr, error)
-	BindDialer       func(interfaceName string, interfaceIndex int, local netip.Addr) N.Dialer
+	Logger               logger.ContextLogger
+	DERPDialer           N.Dialer
+	DirectDialer         N.Dialer
+	Lookup               func(context.Context, string) ([]netip.Addr, error)
+	TLSConfig            *tls.Config
+	InterfaceFinder      control.InterfaceFinder
+	UDPListener          udp.Listener
+	UDPDetour            N.Dialer
+	PeerInterfaceFinder  control.InterfaceFinder
+	PeerInterfaceMonitor tun.DefaultInterfaceMonitor
+	BindInterface        string
+	GatewayAddresses     func(context.Context, int) ([]netip.Addr, error)
+	BindDialer           func(interfaceName string, interfaceIndex int, local netip.Addr) N.Dialer
 }
 
 func (env Environment) WatchInterfaces(onChange func()) func() {
-	finder := env.InterfaceFinder
+	monitor := env.PeerInterfaceMonitor
+	if env.BindInterface != "" {
+		monitor = nil
+	}
+	if env.PeerInterfaceFinder == nil || env.PeerInterfaceFinder == env.InterfaceFinder {
+		return watchInterfaces(env.InterfaceFinder, monitor, onChange)
+	}
+	unwatchHost := watchInterfaces(env.InterfaceFinder, nil, onChange)
+	unwatchPeer := watchInterfaces(env.PeerInterfaceFinder, monitor, onChange)
+	return func() {
+		unwatchPeer()
+		unwatchHost()
+	}
+}
+
+func watchInterfaces(finder control.InterfaceFinder, monitor tun.DefaultInterfaceMonitor, onChange func()) func() {
+	if monitor != nil {
+		element := monitor.RegisterCallback(func(*control.Interface, int) { onChange() })
+		return func() { monitor.UnregisterCallback(element) }
+	}
 	var previous common.TypedValue[[]control.Interface]
 	previous.Store(finder.Interfaces())
 	element := finder.RegisterInterfaceUpdateCallback(func(interfaces []control.Interface) {

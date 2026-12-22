@@ -50,8 +50,9 @@ func newNode(t *testing.T, ipv4, ipv6 string, hybrid bool) *loopbackNode {
 	n.Session, err = engine.New(engine.Options{
 		Transport: transport.Options{
 			Environment: transport.Environment{
-				Logger:          logger.NOP(),
-				InterfaceFinder: control.NewInterfaceFinder(func() ([]control.Interface, error) { return nil, nil }),
+				Logger:              logger.NOP(),
+				InterfaceFinder:     control.NewDefaultInterfaceFinder(),
+				PeerInterfaceFinder: control.NewInterfaceFinder(func() ([]control.Interface, error) { return nil, nil }),
 			},
 			Context:         t.Context(),
 			PrivateKey:      nodeKey,

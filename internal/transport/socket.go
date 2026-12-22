@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/sagernet/sing-tailscale/key"
@@ -13,6 +14,7 @@ import (
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
 	"github.com/sagernet/sing/common/bufio"
+	"github.com/sagernet/sing/common/control"
 	E "github.com/sagernet/sing/common/exceptions"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
@@ -23,7 +25,7 @@ const maxDiscoProbeSize = 9000
 type sockets [2]*udp.Socket
 
 func (t *Transport) listenSockets(ctx context.Context, configured, previous uint16, mtu, headroom int) (sockets, error) {
-	return udp.ListenPair(ctx, nil, t.env.UDPDetour, t.env.Logger, configured, previous, N.ReadWaitOptions{MTU: mtu + 1, FrontHeadroom: headroom}, nil)
+	return udp.ListenPair(ctx, t.env.UDPListener, t.env.UDPDetour, t.env.Logger, configured, previous, N.ReadWaitOptions{MTU: mtu + 1, FrontHeadroom: headroom}, t.rebind)
 }
 
 func (s sockets) port() uint16 {
@@ -37,14 +39,16 @@ func (s sockets) forAddr(addr netip.Addr) *udp.Socket {
 	return s[0]
 }
 
-func (s sockets) endpoints(addresses []netip.Addr) []netip.AddrPort {
+func (s sockets) endpoints(interfaces []control.Interface) []netip.AddrPort {
 	var endpoints []netip.AddrPort
-	for _, ip := range addresses {
-		if port := s.forAddr(ip).LocalPort(); port != 0 {
-			endpoints = append(endpoints, netip.AddrPortFrom(ip, port))
+	for iif, prefix := range localAddresses(interfaces) {
+		ip := prefix.Addr()
+		if socket := s.forAddr(ip); socket.Accepts(*iif, ip) {
+			endpoints = append(endpoints, netip.AddrPortFrom(ip, socket.LocalPort()))
 		}
 	}
-	return endpoints
+	slices.SortFunc(endpoints, netip.AddrPort.Compare)
+	return slices.Compact(endpoints)
 }
 
 func (s *sockets) send(packets []*buf.Buffer, addresses ...netip.AddrPort) error {

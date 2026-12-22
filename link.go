@@ -156,7 +156,7 @@ func (n *node) rebind() error {
 }
 
 func (n *node) updateLocalRoutes() bool {
-	prefixes := transport.LocalPrefixes(n.runtime.InterfaceFinder)
+	prefixes := transport.LocalPrefixes(n.runtime.InterfaceFinder.Interfaces())
 	if slices.Equal(prefixes, n.local) {
 		return false
 	}

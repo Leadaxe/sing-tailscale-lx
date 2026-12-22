@@ -31,7 +31,7 @@ type NetworkInfo struct {
 }
 
 type networkSample struct {
-	local   []netip.Addr
+	local   []C.Interface
 	servers [2]netip.AddrPort
 }
 
@@ -118,14 +118,30 @@ func (h *surveyHistory) retainEndpoints(info *NetworkInfo) {
 }
 
 type localNetwork struct {
-	mtu       int
-	addresses []netip.Addr
-	endpoints []netip.AddrPort
+	mtu        int
+	interfaces []C.Interface
+	endpoints  []netip.AddrPort
 }
 
-func localAddresses(finder C.InterfaceFinder) iter.Seq2[*C.Interface, netip.Prefix] {
+func (env Environment) peerInterfaces() []C.Interface {
+	if env.UDPDetour != nil {
+		return nil
+	}
+	interfaces := cmp.Or(env.PeerInterfaceFinder, env.InterfaceFinder).Interfaces()
+	if env.BindInterface != "" {
+		return common.Filter(interfaces, func(iif C.Interface) bool { return iif.Name == env.BindInterface })
+	}
+	if env.PeerInterfaceMonitor != nil {
+		excluded := env.PeerInterfaceMonitor.MyInterfaces()
+		if len(excluded) > 0 {
+			return common.Filter(interfaces, func(iif C.Interface) bool { return !slices.Contains(excluded, iif.Name) })
+		}
+	}
+	return interfaces
+}
+
+func localAddresses(interfaces []C.Interface) iter.Seq2[*C.Interface, netip.Prefix] {
 	return func(yield func(*C.Interface, netip.Prefix) bool) {
-		interfaces := finder.Interfaces()
 		for i := range interfaces {
 			iface := &interfaces[i]
 			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
@@ -144,25 +160,22 @@ func localAddresses(finder C.InterfaceFinder) iter.Seq2[*C.Interface, netip.Pref
 	}
 }
 
-func LocalPrefixes(finder C.InterfaceFinder) []netip.Prefix {
+func LocalPrefixes(interfaces []C.Interface) []netip.Prefix {
 	var prefixes []netip.Prefix
-	for _, prefix := range localAddresses(finder) {
+	for _, prefix := range localAddresses(interfaces) {
 		prefixes = append(prefixes, prefix)
 	}
 	slices.SortFunc(prefixes, netip.Prefix.Compare)
 	return slices.Compact(prefixes)
 }
 
-func readLocalNetwork(finder C.InterfaceFinder) localNetwork {
-	var local localNetwork
-	for iface, prefix := range localAddresses(finder) {
+func readLocalNetwork(interfaces []C.Interface) localNetwork {
+	local := localNetwork{interfaces: interfaces}
+	for iface := range localAddresses(interfaces) {
 		if iface.Flags&net.FlagPointToPoint == 0 {
 			local.mtu = max(local.mtu, iface.MTU)
 		}
-		local.addresses = append(local.addresses, prefix.Addr())
 	}
-	slices.SortFunc(local.addresses, netip.Addr.Compare)
-	local.addresses = slices.Compact(local.addresses)
 	return local
 }
 
@@ -319,7 +332,7 @@ func (n *networkSurvey) run(ctx context.Context) {
 			fullSurvey = time.Now()
 		}
 		if n.onSurvey != nil {
-			n.onSurvey(networkSample{local: active.local.addresses, servers: servers})
+			n.onSurvey(networkSample{local: active.local.interfaces, servers: servers})
 		}
 		notify()
 	}

@@ -21,10 +21,7 @@ type binding struct {
 
 func (t *Transport) Rebind() error {
 	t.unbind()
-	var local localNetwork
-	if t.env.UDPDetour == nil {
-		local = readLocalNetwork(t.env.InterfaceFinder)
-	}
+	local := readLocalNetwork(t.env.peerInterfaces())
 	mtu := max(t.mtu, min(local.mtu, maxDiscoProbeSize))
 	ctx, cancel := context.WithCancel(t.ctx)
 	if t.relay != nil {
@@ -50,7 +47,7 @@ func (t *Transport) Rebind() error {
 		t.port = sockets.port()
 		t.env.Logger.Debug("listening for peer traffic on UDP port ", t.port, " (IPv4=", sockets[0] != nil, ", IPv6=", sockets[1] != nil, ")")
 	}
-	local.endpoints = sockets.endpoints(local.addresses)
+	local.endpoints = sockets.endpoints(local.interfaces)
 	active := &binding{
 		ctx:     ctx,
 		cancel:  cancel,

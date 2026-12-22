@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 
+	"github.com/sagernet/sing/common/control"
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/portmap"
 )
@@ -17,7 +18,11 @@ func (env Environment) mappingConfig(active *binding) (mappingConfig, error) {
 	if env.UDPDetour != nil || socket == nil || env.GatewayAddresses == nil {
 		return mappingConfig{}, E.New("no IPv4 listener")
 	}
-	route, err := portmap.SelectGateway(active.ctx, env.InterfaceFinder.Interfaces(), nil, socket.LocalPort(), env.GatewayAddresses)
+	var preferred *control.Interface
+	if env.PeerInterfaceMonitor != nil {
+		preferred = env.PeerInterfaceMonitor.DefaultInterface()
+	}
+	route, err := portmap.SelectGateway(active.ctx, socket.LocalInterfaces(active.local.interfaces), preferred, socket.LocalPort(), env.GatewayAddresses)
 	return mappingConfig{Route: route}, err
 }
 
