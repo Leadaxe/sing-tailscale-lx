@@ -16,6 +16,7 @@ type binding struct {
 	sockets sockets
 	local   localNetwork
 	created time.Time
+	history surveyHistory
 }
 
 func (t *Transport) Rebind() error {

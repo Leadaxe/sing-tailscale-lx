@@ -4,12 +4,14 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"errors"
 	"net/netip"
 	"sync"
 	"time"
 
 	"github.com/sagernet/sing-tailscale/derp"
 	"github.com/sagernet/sing-tailscale/stun"
+	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
 )
 
@@ -66,44 +68,71 @@ func (n *stunClient) probe(ctx context.Context, sockets sockets, server netip.Ad
 	}
 }
 
-func (n *networkSurvey) measureSTUN(active *binding, regions []*derp.Region) []measurement {
+func (n *networkSurvey) measureSTUN(active *binding, regions []*derp.Region, home int, recent map[int]float64, measureAll bool) []measurement {
 	ctx, cancel := context.WithTimeout(active.ctx, 1500*time.Millisecond)
 	defer cancel()
 	var wait sync.WaitGroup
 	var access sync.Mutex
 	var results []measurement
 	for _, region := range regions {
-		for _, node := range region.Nodes {
-			if node.STUNPort < 0 {
-				continue
-			}
-			wait.Go(func() {
+		nodes := common.Filter(region.Nodes, func(node *derp.Node) bool { return node.STUNPort >= 0 })
+		if len(nodes) == 0 {
+			continue
+		}
+		attempts := 2
+		if region.RegionID == home {
+			attempts = 4
+		} else if measureAll {
+			attempts = 3
+		}
+		interval := max(100*time.Millisecond, time.Duration(1.2*recent[region.RegionID]*float64(time.Second)))
+		resolve := common.Map(nodes, func(node *derp.Node) func() []netip.Addr {
+			return sync.OnceValue(func() []netip.Addr {
 				addresses, err := node.Addresses(ctx, n.env.Lookup)
-				if err != nil {
-					if active.ctx.Err() == nil {
-						n.env.Logger.Trace("resolve STUN server ", node.HostName, " for DERP ", region.RegionID, ": ", err)
-					}
-					return
+				if err != nil && active.ctx.Err() == nil {
+					n.env.Logger.Trace("resolve STUN server ", node.HostName, " for DERP ", region.RegionID, ": ", err)
 				}
-				for _, ip := range addresses {
-					destination := netip.AddrPortFrom(ip, uint16(cmp.Or(node.STUNPort, 3478)))
-					wait.Go(func() {
-						result, err := n.stun.probe(ctx, active.sockets, destination)
-						if err != nil {
-							if active.ctx.Err() == nil {
-								n.env.Logger.Trace("STUN to DERP ", region.RegionID, " at ", destination, ": ", err)
-							}
+				return addresses
+			})
+		})
+		for _, ipv6 := range []bool{false, true} {
+			wait.Go(func() {
+				pending, replied := context.WithCancel(ctx)
+				defer replied()
+				var probes sync.WaitGroup
+				defer probes.Wait()
+				for attempt := range attempts {
+					if attempt != 0 {
+						select {
+						case <-pending.Done():
 							return
+						case <-time.After(interval):
 						}
-						n.env.Logger.Trace("STUN to DERP ", region.RegionID, " at ", destination, ": mapped to ", result.mapped, " in ", result.latency.Round(time.Microsecond))
-						result.region = region.RegionID
-						access.Lock()
-						results = append(results, result)
-						access.Unlock()
-					})
+					}
+					index := attempt % len(nodes)
+					for _, ip := range resolve[index]() {
+						if ip.Is6() != ipv6 {
+							continue
+						}
+						destination := netip.AddrPortFrom(ip, uint16(cmp.Or(nodes[index].STUNPort, 3478)))
+						probes.Go(func() {
+							result, err := n.stun.probe(pending, active.sockets, destination)
+							if err != nil {
+								if !errors.Is(err, context.Canceled) {
+									n.env.Logger.Trace("STUN to DERP ", region.RegionID, " at ", destination, ": ", err)
+								}
+								return
+							}
+							replied()
+							n.env.Logger.Trace("STUN to DERP ", region.RegionID, " at ", destination, ": mapped to ", result.mapped, " in ", result.latency.Round(time.Microsecond))
+							result.region = region.RegionID
+							access.Lock()
+							results = append(results, result)
+							access.Unlock()
+						})
+					}
 				}
 			})
-			break
 		}
 	}
 	wait.Wait()

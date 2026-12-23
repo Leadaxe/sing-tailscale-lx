@@ -41,10 +41,11 @@ type Client struct {
 }
 
 type regionConn struct {
-	region   *Region
-	cancel   context.CancelFunc
-	outgoing outbox
-	lastUsed time.Time
+	region       *Region
+	cancel       context.CancelFunc
+	outgoing     outbox
+	lastUsed     time.Time
+	lastReceived time.Time
 }
 
 func NewClient(options ClientOptions) *Client {
@@ -113,6 +114,15 @@ func (c *Client) Routable(region int, peer key.NodePublic) bool {
 	c.access.Lock()
 	defer c.access.Unlock()
 	return c.regions[region] != nil || c.reverse[peer] != nil
+}
+
+func (c *Client) LastReceived(region int) time.Time {
+	c.access.Lock()
+	defer c.access.Unlock()
+	if relay := c.active[region]; relay != nil {
+		return relay.lastReceived
+	}
+	return time.Time{}
 }
 
 func (c *Client) WritePackets(region int, peer key.NodePublic, packets []*buf.Buffer) (regionID int, reverse bool, err error) {
@@ -250,6 +260,7 @@ func (c *Client) serveRegion(ctx context.Context, relay *regionConn) error {
 	}
 	conn.headroom = max(0, c.options.FrontHeadroom-PacketHeadroom)
 	c.access.Lock()
+	relay.lastReceived = time.Now()
 	home := c.active[c.home] == relay
 	c.access.Unlock()
 	if home {
@@ -272,13 +283,16 @@ func (c *Client) serveRegion(ctx context.Context, relay *regionConn) error {
 
 func (c *Client) receive(relay *regionConn, packet *buf.Buffer) {
 	f := frame(packet.Bytes())
+	now := time.Now()
+	c.access.Lock()
+	relay.lastReceived = now
 	if f[0] != recvPacket && f[0] != peerGone {
+		c.access.Unlock()
 		packet.Release()
 		return
 	}
 	peer := key.NodePublic(f.payload())
 	id := relay.region.RegionID
-	c.access.Lock()
 	if f[0] == peerGone {
 		if c.reverse[peer] == relay {
 			delete(c.reverse, peer)
@@ -292,7 +306,7 @@ func (c *Client) receive(relay *regionConn, packet *buf.Buffer) {
 		packet.Release()
 		return
 	}
-	relay.lastUsed = time.Now()
+	relay.lastUsed = now
 	c.reverse[peer] = relay
 	c.access.Unlock()
 	packet.Advance(PacketHeadroom)

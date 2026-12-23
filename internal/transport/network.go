@@ -26,6 +26,7 @@ type NetworkInfo struct {
 	control.NetInfo
 	Endpoints     []netip.AddrPort
 	EndpointTypes []int
+	homeMeasured  bool
 }
 
 type networkSample struct {
@@ -53,6 +54,66 @@ func (i *NetworkInfo) capabilitiesChanged(previous *NetworkInfo) bool {
 		i.WorkingIPv6 != previous.WorkingIPv6 ||
 		i.MappingVariesByDestIP != previous.MappingVariesByDestIP ||
 		i.PCP != previous.PCP || i.PMP != previous.PMP || i.UPnP != previous.UPnP
+}
+
+const (
+	surveyHistoryLifetime = 5 * time.Minute
+	maxMeasuredEndpoints  = 6
+	derpActivityLifetime  = 8 * time.Second
+	minHomeImprovement    = 0.01
+)
+
+type surveyHistory struct {
+	latencies []latencySample
+	endpoints []endpointSample
+}
+
+type latencySample struct {
+	time    time.Time
+	regions map[int]float64
+}
+
+type endpointSample struct {
+	address  netip.AddrPort
+	kind     int
+	lastSeen time.Time
+}
+
+func (h *surveyHistory) bestLatencies() map[int]float64 {
+	h.latencies = slices.DeleteFunc(h.latencies, func(sample latencySample) bool {
+		return time.Since(sample.time) > surveyHistoryLifetime
+	})
+	best := make(map[int]float64)
+	for _, sample := range h.latencies {
+		for id, latency := range sample.regions {
+			if current, loaded := best[id]; !loaded || latency < current {
+				best[id] = latency
+			}
+		}
+	}
+	return best
+}
+
+func (h *surveyHistory) retainEndpoints(info *NetworkInfo) {
+	now := time.Now()
+	for i, address := range info.Endpoints {
+		sample := endpointSample{address: address, kind: info.EndpointTypes[i], lastSeen: now}
+		index := slices.IndexFunc(h.endpoints, func(previous endpointSample) bool { return previous.address == address })
+		if index == -1 {
+			h.endpoints = append(h.endpoints, sample)
+		} else {
+			h.endpoints[index] = sample
+		}
+	}
+	h.endpoints = slices.DeleteFunc(h.endpoints, func(sample endpointSample) bool {
+		return now.Sub(sample.lastSeen) > surveyHistoryLifetime
+	})
+	for len(h.endpoints) > maxMeasuredEndpoints {
+		oldest := slices.MinFunc(h.endpoints, func(a, b endpointSample) int { return a.lastSeen.Compare(b.lastSeen) })
+		h.endpoints = slices.DeleteFunc(h.endpoints, func(sample endpointSample) bool { return sample == oldest })
+	}
+	info.Endpoints = common.Map(h.endpoints, func(sample endpointSample) netip.AddrPort { return sample.address })
+	info.EndpointTypes = common.Map(h.endpoints, func(sample endpointSample) int { return sample.kind })
 }
 
 type localNetwork struct {
@@ -150,8 +211,10 @@ func (n *networkSurvey) update(regions *derp.Map, disableUPnP bool) {
 	if n.home != 0 && (regions == nil || regions.Regions[n.home] == nil) {
 		n.env.Logger.Warn("DERP region ", n.home, " not found")
 	}
-	n.measured.PreferredDERP = n.selectHome(regions, n.measured.PreferredDERP, nil)
-	n.derp.Update(regions, n.measured.PreferredDERP)
+	home := n.selectHome(regions, &n.measured, nil, nil)
+	n.measured.homeMeasured = n.measured.homeMeasured && home == n.measured.PreferredDERP
+	n.measured.PreferredDERP = home
+	n.derp.Update(regions, home)
 	n.snapshot()
 	n.schedule()
 }
@@ -229,15 +292,16 @@ func (n *networkSurvey) run(ctx context.Context) {
 		case <-ticker.C:
 		}
 		n.access.Lock()
-		active, regions, gateway := n.active, n.regions, n.gateway
+		active, regions, gateway, previous := n.active, n.regions, n.gateway, n.measured
 		n.access.Unlock()
 		if active == nil || active.ctx.Err() != nil {
 			continue
 		}
 		mapper.update(ctx, n.env, gateway)
 		notify()
-		measureAll := time.Since(fullSurvey) >= 10*time.Minute
-		report, servers := n.survey(active, regions, n.local.Load(), measureAll)
+		recent := active.history.bestLatencies()
+		measureAll := time.Since(fullSurvey) >= 10*time.Minute || n.home == 0 && len(recent) == 0
+		report, servers := n.survey(active, regions, &previous, recent, measureAll)
 		n.access.Lock()
 		if active.ctx.Err() != nil || regions != n.regions {
 			n.access.Unlock()
@@ -285,11 +349,11 @@ type measurement struct {
 	mapped  netip.AddrPort
 }
 
-func (n *networkSurvey) survey(active *binding, regions *derp.Map, previous *NetworkInfo, measureAll bool) (NetworkInfo, [2]netip.AddrPort) {
+func (n *networkSurvey) survey(active *binding, regions *derp.Map, previous *NetworkInfo, recent map[int]float64, measureAll bool) (NetworkInfo, [2]netip.AddrPort) {
 	info := NetworkInfo{NetInfo: control.NetInfo{DERPLatency: make(map[string]float64)}}
-	candidates := regionsToMeasure(regions, previous, measureAll)
+	candidates := regionsToMeasure(regions, previous.PreferredDERP, recent, measureAll)
 	n.env.Logger.Trace("probing ", len(candidates), " DERP regions (full survey=", measureAll, ")")
-	results := n.measureSTUN(active, candidates)
+	results := n.measureSTUN(active, candidates, previous.PreferredDERP, recent, measureAll)
 	scores := make(map[int]float64)
 	var inet4, inet6 measurement
 	for _, result := range results {
@@ -322,18 +386,22 @@ func (n *networkSurvey) survey(active *binding, regions *derp.Map, previous *Net
 		n.env.Logger.Trace("no STUN responses, measuring DERP latency over HTTPS")
 		scores = n.measureHTTPS(active.ctx, candidates)
 	}
-	info.PreferredDERP = previous.PreferredDERP
+	info.PreferredDERP, info.homeMeasured = previous.PreferredDERP, previous.homeMeasured
 	if regions != nil && active.ctx.Err() == nil {
-		info.PreferredDERP = n.selectHome(regions, previous.PreferredDERP, scores)
+		if len(scores) != 0 {
+			active.history.latencies = append(active.history.latencies, latencySample{time: time.Now(), regions: scores})
+		}
+		info.PreferredDERP = n.selectHome(regions, previous, scores, active.history.bestLatencies())
+		info.homeMeasured = scores[info.PreferredDERP] != 0 || previous.homeMeasured && info.PreferredDERP == previous.PreferredDERP
 		if n.home == 0 && (info.PreferredDERP != previous.PreferredDERP || previous.DERPLatency == nil || info.WorkingUDP != previous.WorkingUDP) {
 			if latency, ok := scores[info.PreferredDERP]; ok {
 				method := "STUN"
 				if !info.WorkingUDP {
 					method = "HTTPS"
 				}
-				n.env.Logger.Debug("DERP ", info.PreferredDERP, " has the lowest weighted latency (", method, " RTT ", time.Duration(latency*float64(time.Second)).Round(time.Microsecond), ")")
+				n.env.Logger.Debug("using DERP ", info.PreferredDERP, " as home (", method, " RTT ", time.Duration(latency*float64(time.Second)).Round(time.Microsecond), ")")
 			} else if info.PreferredDERP != 0 {
-				n.env.Logger.Debug("no latency samples for eligible regions, using fallback DERP ", info.PreferredDERP)
+				n.env.Logger.Debug("using DERP ", info.PreferredDERP, " as home without a latency sample")
 			}
 		}
 	}
@@ -342,10 +410,11 @@ func (n *networkSurvey) survey(active *binding, regions *derp.Map, previous *Net
 	if port := active.sockets[0].LocalPort(); info.MappingVariesByDestIP && port != 0 {
 		info.add(netip.AddrPortFrom(inet4.mapped.Addr(), port), endpointSTUNLocalPort)
 	}
+	active.history.retainEndpoints(&info)
 	return info, [2]netip.AddrPort{inet4.server, inet6.server}
 }
 
-func regionsToMeasure(regions *derp.Map, previous *NetworkInfo, all bool) []*derp.Region {
+func regionsToMeasure(regions *derp.Map, home int, recent map[int]float64, all bool) []*derp.Region {
 	if regions == nil {
 		return nil
 	}
@@ -359,17 +428,10 @@ func regionsToMeasure(regions *derp.Map, previous *NetworkInfo, all bool) []*der
 		return candidates
 	}
 	latency := func(region *derp.Region) float64 {
-		if region.RegionID == previous.PreferredDERP {
+		if region.RegionID == home {
 			return 0
 		}
-		name := strconv.Itoa(region.RegionID)
-		best := math.MaxFloat64
-		for _, suffix := range []string{"-v4", "-v6"} {
-			if score := previous.DERPLatency[name+suffix]; score > 0 {
-				best = min(score, best)
-			}
-		}
-		return best
+		return cmp.Or(recent[region.RegionID], math.MaxFloat64)
 	}
 	slices.SortFunc(candidates, func(a, b *derp.Region) int {
 		return cmp.Compare(latency(a), latency(b))
@@ -377,7 +439,7 @@ func regionsToMeasure(regions *derp.Map, previous *NetworkInfo, all bool) []*der
 	return candidates[:3]
 }
 
-func (n *networkSurvey) selectHome(regions *derp.Map, previous int, latencies map[int]float64) int {
+func (n *networkSurvey) selectHome(regions *derp.Map, previous *NetworkInfo, latencies, recent map[int]float64) int {
 	if regions == nil {
 		return 0
 	}
@@ -387,35 +449,47 @@ func (n *networkSurvey) selectHome(regions *derp.Map, previous int, latencies ma
 		}
 		return n.home
 	}
+	current := previous.PreferredDERP
 	var home, fallback int
+	var currentLatency float64
 	best := math.MaxFloat64
 	online := n.online == nil || n.online()
 	for id, region := range regions.Regions {
 		if region.NoMeasureNoHome || region.Avoid || !common.Any(region.Nodes, func(node *derp.Node) bool { return !node.STUNOnly }) {
 			continue
 		}
-		if id == previous && !online {
-			return previous
+		if id == current && !online {
+			return current
 		}
-		if fallback == 0 || id == previous || fallback != previous && id < fallback {
+		if fallback == 0 || id == current || fallback != current && id < fallback {
 			fallback = id
 		}
-		score, measured := latencies[id]
+		latency, measured := latencies[id]
 		if !measured {
 			continue
 		}
+		weight := 1.0
 		if params := regions.HomeParams; params != nil && params.RegionScore[id] > 0 {
-			score *= params.RegionScore[id]
+			weight = params.RegionScore[id]
+			n.env.Logger.Trace("DERP ", id, " latency weight: ", weight)
 		}
-		if id == previous {
-			score *= 0.8
+		if id == current {
+			currentLatency = latency * weight
 		}
-		if score != latencies[id] {
-			n.env.Logger.Trace("DERP ", id, " weighted latency: ", time.Duration(score*float64(time.Second)).Round(time.Microsecond), " (previous region=", id == previous, ")")
-		}
-		if score < best {
+		if score := recent[id] * weight; score < best {
 			home, best = id, score
 		}
 	}
-	return cmp.Or(home, fallback)
+	if home == 0 || home == current || fallback != current || !previous.homeMeasured {
+		return cmp.Or(home, fallback)
+	}
+	if currentLatency == 0 {
+		if time.Since(n.derp.LastReceived(current)) >= derpActivityLifetime {
+			return home
+		}
+	} else if currentLatency-best >= minHomeImprovement && best <= currentLatency*2/3 {
+		return home
+	}
+	n.env.Logger.Trace("keeping home DERP ", current, " over ", home)
+	return current
 }
