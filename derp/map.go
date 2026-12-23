@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	E "github.com/sagernet/sing/common/exceptions"
+	aTLS "github.com/sagernet/sing/common/tls"
 )
 
 type Map struct {
@@ -28,15 +29,16 @@ type Region struct {
 }
 
 type Node struct {
-	Name     string
-	RegionID int
-	HostName string
-	CertName string
-	IPv4     string
-	IPv6     string
-	DERPPort int
-	STUNPort int
-	STUNOnly bool
+	Name      string
+	RegionID  int
+	HostName  string
+	CertName  string
+	IPv4      string
+	IPv6      string
+	DERPPort  int
+	STUNPort  int
+	STUNOnly  bool
+	TLSConfig aTLS.Config `json:"-"`
 }
 
 func (r *Region) sameNodes(other *Region) bool {

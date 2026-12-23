@@ -17,6 +17,7 @@ import (
 	E "github.com/sagernet/sing/common/exceptions"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
+	aTLS "github.com/sagernet/sing/common/tls"
 )
 
 func (c *Client) connect(ctx context.Context, region *Region) (*ClientConn, error) {
@@ -62,13 +63,38 @@ func (c *Client) dialNode(ctx context.Context, node *Node) (net.Conn, string, er
 		return nil, "", err
 	}
 	destination := node.destination()
+	raw, err := N.DialParallel(ctx, c.options.Dialer, N.NetworkTCP, destination, addresses, addresses[0].Is6(), 0)
+	if err != nil {
+		return nil, "", err
+	}
+	var conn net.Conn
+	if node.TLSConfig != nil {
+		conn, err = aTLS.ClientHandshake(ctx, raw, node.TLSConfig)
+		if serverName := node.TLSConfig.ServerName(); serverName != "" {
+			destination = M.ParseSocksaddrHostPort(serverName, destination.Port)
+		}
+	} else {
+		conn, err = c.handshakeNode(ctx, raw, node)
+	}
+	if err != nil {
+		raw.Close()
+		return nil, "", err
+	}
+	host := destination.AddrString()
+	if destination.Port != 443 || destination.IsIPv6() {
+		host = destination.String()
+	}
+	return conn, host, nil
+}
+
+func (c *Client) handshakeNode(ctx context.Context, raw net.Conn, node *Node) (net.Conn, error) {
 	config := c.options.TLSConfig.Clone()
 	config.ServerName = node.HostName
 	config.NextProtos = []string{"http/1.1"}
 	if pin, pinned := strings.CutPrefix(node.CertName, "sha256-raw:"); pinned {
 		hash, err := hex.DecodeString(pin)
 		if err != nil || len(hash) != sha256.Size {
-			return nil, "", E.New("invalid DERP certificate fingerprint")
+			return nil, E.New("invalid DERP certificate fingerprint")
 		}
 		config.InsecureSkipVerify = true
 		config.VerifyConnection = func(state tls.ConnectionState) error {
@@ -92,21 +118,12 @@ func (c *Client) dialNode(ctx context.Context, node *Node) (net.Conn, string, er
 			return err
 		}
 	}
-	raw, err := N.DialParallel(ctx, c.options.Dialer, N.NetworkTCP, destination, addresses, addresses[0].Is6(), 0)
-	if err != nil {
-		return nil, "", err
-	}
 	conn := tls.Client(raw, config)
-	err = conn.HandshakeContext(ctx)
+	err := conn.HandshakeContext(ctx)
 	if err != nil {
-		raw.Close()
-		return nil, "", err
+		return nil, err
 	}
-	host := destination.AddrString()
-	if destination.Port != 443 || destination.IsIPv6() {
-		host = destination.String()
-	}
-	return conn, host, nil
+	return conn, nil
 }
 
 func (c *Client) Probe(ctx context.Context, node *Node) (time.Duration, error) {
