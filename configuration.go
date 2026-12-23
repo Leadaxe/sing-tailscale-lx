@@ -16,12 +16,13 @@ import (
 )
 
 type preferences struct {
-	acceptRoutes  bool
-	advertiseExit bool
-	exit          string
-	advertised    []netip.Prefix
-	local         []netip.Prefix
-	client        *Client
+	acceptRoutes   bool
+	advertiseExit  bool
+	exit           string
+	allowLANAccess bool
+	advertised     []netip.Prefix
+	local          []netip.Prefix
+	client         *Client
 }
 
 type configuration struct {
@@ -74,16 +75,20 @@ func compile(network *control.NetworkMap, prefs preferences, previous *networkVi
 	view.advertisesExit = prefs.advertiseExit
 	view.selectRoutes(prefs.acceptRoutes)
 	if view.ExitNode != nil {
-		view.excluded, err = view.exitExclusions(prefs.local)
+		view.excluded, err = view.exitExclusions(prefs)
 		if err != nil {
 			return nil, err
 		}
 	}
+	inbound, err := prefs.inboundRoutes()
+	if err != nil {
+		return nil, err
+	}
 	view.DNS = newDNS(network, view, previous, prefs.client)
 	session := engine.Config{
-		Addresses:       network.Self.Addresses,
-		AdvertiseRoutes: prefs.advertised,
-		Policy:          access,
+		Addresses:     network.Self.Addresses,
+		InboundRoutes: inbound.Ranges(),
+		Policy:        access,
 		Transport: transport.Config{
 			DERPMap:             network.DERPMap,
 			RelayClientDisabled: network.Self.HasCap("disable-relay-client"),

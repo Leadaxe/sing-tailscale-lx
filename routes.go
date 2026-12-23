@@ -57,12 +57,57 @@ func preferRoute(prefix netip.Prefix, peer, previous *control.Node) bool {
 	return peer.ID < previous.ID
 }
 
-func (s *networkView) exitExclusions(local []netip.Prefix) (*netipx.IPSet, error) {
+var privatePrefixes = []netip.Prefix{
+	tsaddr.IPv4,
+	tsaddr.IPv6,
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("ff00::/8"),
+}
+
+func (p *preferences) inboundRoutes() (*netipx.IPSet, error) {
+	var routes netipx.IPSetBuilder
+	for _, prefix := range p.advertised {
+		if prefix.Bits() > 0 {
+			routes.AddPrefix(prefix)
+			continue
+		}
+		var public netipx.IPSetBuilder
+		public.AddPrefix(prefix)
+		for _, local := range p.local {
+			public.RemovePrefix(local)
+		}
+		for _, local := range p.local {
+			if prefix.Contains(local.Addr()) {
+				public.Add(local.Addr())
+			}
+		}
+		for _, private := range privatePrefixes {
+			public.RemovePrefix(private)
+		}
+		publicRoutes, err := public.IPSet()
+		if err != nil {
+			return nil, err
+		}
+		routes.AddSet(publicRoutes)
+	}
+	return routes.IPSet()
+}
+
+func (s *networkView) exitExclusions(prefs preferences) (*netipx.IPSet, error) {
 	var excluded netipx.IPSetBuilder
 	excluded.AddPrefix(tsaddr.IPv4)
 	excluded.AddPrefix(tsaddr.IPv6)
-	for _, prefix := range local {
-		excluded.AddPrefix(prefix)
+	if prefs.allowLANAccess {
+		for _, prefix := range prefs.local {
+			excluded.AddPrefix(prefix)
+		}
 	}
 	for prefix := range s.routes.All() {
 		if prefix.Bits() > 0 {

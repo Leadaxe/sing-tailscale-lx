@@ -85,7 +85,7 @@ func localAddresses(finder C.InterfaceFinder) iter.Seq2[*C.Interface, netip.Pref
 func LocalPrefixes(finder C.InterfaceFinder) []netip.Prefix {
 	var prefixes []netip.Prefix
 	for _, prefix := range localAddresses(finder) {
-		prefixes = append(prefixes, prefix.Masked())
+		prefixes = append(prefixes, prefix)
 	}
 	slices.SortFunc(prefixes, netip.Prefix.Compare)
 	return slices.Compact(prefixes)

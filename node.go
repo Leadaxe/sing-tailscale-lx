@@ -224,12 +224,13 @@ func (n *node) apply(network *control.NetworkMap, exit string, online bool) erro
 	}
 	n.localizeDERP(network)
 	next, err := compile(network, preferences{
-		acceptRoutes:  n.options.AcceptRoutes,
-		advertised:    n.options.AdvertiseRoutes,
-		advertiseExit: n.options.AdvertiseExitNode,
-		exit:          exit,
-		local:         n.local,
-		client:        n.client,
+		acceptRoutes:   n.options.AcceptRoutes,
+		advertiseExit:  n.options.AdvertiseExitNode,
+		exit:           exit,
+		allowLANAccess: n.options.ExitNodeAllowLANAccess,
+		advertised:     n.options.AdvertiseRoutes,
+		local:          n.local,
+		client:         n.client,
 	}, &n.view)
 	if err != nil {
 		return E.Cause(err, "compile network map")

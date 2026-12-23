@@ -11,6 +11,8 @@ import (
 	"github.com/sagernet/sing-wireguard"
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
+
+	"go4.org/netipx"
 )
 
 const DefaultMTU = 1280
@@ -26,9 +28,9 @@ type DiscoPeer interface {
 }
 
 type Network struct {
-	Addresses       []netip.Prefix
-	AdvertiseRoutes []netip.Prefix
-	Policy          *policy.Policy
+	Addresses     []netip.Prefix
+	InboundRoutes []netipx.IPRange
+	Policy        *policy.Policy
 }
 
 type Peer struct {

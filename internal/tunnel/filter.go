@@ -7,6 +7,8 @@ import (
 	"github.com/sagernet/sing-tailscale/key"
 	"github.com/sagernet/sing-tun/gtcpip/header"
 	"github.com/sagernet/sing/common/cache"
+
+	"go4.org/netipx"
 )
 
 type packetFilter struct {
@@ -44,8 +46,8 @@ func (t *Tunnel) accept(peer *peerView, p *packet) bool {
 	n := peer.network
 	source, target := p.source.Addr(), p.destination.Addr()
 	local := owns(n.Addresses, target)
-	if !local && !slices.ContainsFunc(n.AdvertiseRoutes, func(prefix netip.Prefix) bool {
-		return prefix.Contains(target)
+	if !local && !slices.ContainsFunc(n.InboundRoutes, func(route netipx.IPRange) bool {
+		return route.Contains(target)
 	}) {
 		return false
 	}

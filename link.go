@@ -147,27 +147,24 @@ func (n *node) configure(config InterfaceConfig) error {
 }
 
 func (n *node) rebind() error {
-	if err := n.session.Rebind(n.ctx); err != nil {
-		return err
+	rebindErr := n.session.Rebind(n.ctx)
+	if !n.updateLocalRoutes() {
+		return rebindErr
 	}
-	if n.updateLocalRoutes() && n.view.ExitNode != nil {
-		if err := n.apply(n.view.Network, n.exit, true); err != nil {
-			return err
-		}
-		n.runtime.Logger.Debug("updated local route exclusions for exit node")
-		n.notify()
+	if err := n.apply(n.view.Network, n.exit, true); err != nil {
+		return E.Errors(rebindErr, E.Cause(err, "update local route exclusions"))
 	}
-	return nil
+	n.runtime.Logger.Debug("updated local route exclusions")
+	n.notify()
+	return rebindErr
 }
 
 func (n *node) updateLocalRoutes() bool {
-	if !n.options.ExitNodeAllowLANAccess {
-		return false
-	}
 	prefixes := transport.LocalPrefixes(n.runtime.InterfaceFinder)
 	if slices.Equal(prefixes, n.local) {
 		return false
 	}
 	n.local = prefixes
-	return true
+	return n.options.ExitNodeAllowLANAccess && n.view.ExitNode != nil ||
+		slices.ContainsFunc(n.options.AdvertiseRoutes, func(prefix netip.Prefix) bool { return prefix.Bits() == 0 })
 }

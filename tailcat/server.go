@@ -15,6 +15,8 @@ import (
 	"github.com/sagernet/sing-tailscale/tailcat/identity"
 	"github.com/sagernet/sing/common"
 	E "github.com/sagernet/sing/common/exceptions"
+
+	"go4.org/netipx"
 )
 
 var serverPolicy = common.Must1(policy.New([]policy.Rule{{
@@ -75,9 +77,9 @@ func NewServer(options ServerOptions) (*Server, error) {
 
 func (srv *Server) Start(ctx context.Context) error {
 	s, err := newSession(ctx, &srv.endpoint, "tailcat-server", srv.discoKey, engine.Config{
-		Addresses:       []netip.Prefix{netip.PrefixFrom(srv.address, 128)},
-		AdvertiseRoutes: []netip.Prefix{allIPv6},
-		Policy:          serverPolicy,
+		Addresses:     []netip.Prefix{netip.PrefixFrom(srv.address, 128)},
+		InboundRoutes: []netipx.IPRange{netipx.RangeOfPrefix(allIPv6)},
+		Policy:        serverPolicy,
 	}, srv)
 	if err != nil {
 		return err

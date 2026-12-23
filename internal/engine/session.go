@@ -17,6 +17,8 @@ import (
 	"github.com/sagernet/sing/common/buf"
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/logger"
+
+	"go4.org/netipx"
 )
 
 type Options struct {
@@ -26,10 +28,10 @@ type Options struct {
 }
 
 type Config struct {
-	Addresses       []netip.Prefix
-	AdvertiseRoutes []netip.Prefix
-	Policy          *policy.Policy
-	Transport       transport.Config
+	Addresses     []netip.Prefix
+	InboundRoutes []netipx.IPRange
+	Policy        *policy.Policy
+	Transport     transport.Config
 }
 
 type Session struct {
@@ -120,9 +122,9 @@ func (s *Session) Update(config Config) error {
 	s.access.Lock()
 	defer s.access.Unlock()
 	network := &tunnel.Network{
-		Addresses:       config.Addresses,
-		AdvertiseRoutes: config.AdvertiseRoutes,
-		Policy:          config.Policy,
+		Addresses:     config.Addresses,
+		InboundRoutes: config.InboundRoutes,
+		Policy:        config.Policy,
 	}
 	paths := s.paths.Prepare(config.Transport)
 	peers := make([]wireguard.PeerOptions, len(config.Transport.Peers))
