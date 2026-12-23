@@ -16,11 +16,12 @@ import (
 )
 
 const (
-	connectTimeout = 10 * time.Second
-	checkTimeout   = 5 * time.Second
-	writeTimeout   = 15 * time.Second
-	keepAliveTime  = 60 * time.Second
-	readTimeout    = 2*keepAliveTime + writeTimeout
+	connectTimeout  = 10 * time.Second
+	nodeDialTimeout = 1500 * time.Millisecond
+	checkTimeout    = 5 * time.Second
+	writeTimeout    = 15 * time.Second
+	keepAliveTime   = 60 * time.Second
+	readTimeout     = 2*keepAliveTime + writeTimeout
 )
 
 type clientHello struct {

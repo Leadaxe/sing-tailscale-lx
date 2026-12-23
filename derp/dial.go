@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sagernet/sing/common"
 	E "github.com/sagernet/sing/common/exceptions"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
@@ -22,16 +23,18 @@ import (
 
 func (c *Client) connect(ctx context.Context, region *Region) (*ClientConn, error) {
 	var errors []error
-	for index, node := range region.Nodes {
-		if node.STUNOnly {
-			continue
-		}
+	nodes := common.Filter(region.Nodes, func(node *Node) bool { return !node.STUNOnly })
+	for index, node := range nodes {
 		options := dialOptions{privateKey: c.options.PrivateKey, appName: c.options.AppName}
-		if index != 0 {
+		if node != region.Nodes[0] {
 			options.idealNode = region.Nodes[0].Name
 		}
 		c.options.Logger.TraceContext(ctx, "dial DERP ", region.RegionID, " at ", node.destination())
-		conn, host, err := c.dialNode(ctx, node)
+		timeout := connectTimeout
+		if index+1 < len(nodes) {
+			timeout = nodeDialTimeout
+		}
+		conn, host, err := c.dialNode(ctx, node, timeout)
 		if err == nil {
 			options.host = host
 			var session *ClientConn
@@ -55,7 +58,7 @@ func (n *Node) destination() M.Socksaddr {
 	return M.ParseSocksaddrHostPort(n.HostName, cmp.Or(uint16(n.DERPPort), 443))
 }
 
-func (c *Client) dialNode(ctx context.Context, node *Node) (net.Conn, string, error) {
+func (c *Client) dialNode(ctx context.Context, node *Node, dialTimeout time.Duration) (net.Conn, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
 	addresses, err := node.Addresses(ctx, c.options.Lookup)
@@ -63,7 +66,9 @@ func (c *Client) dialNode(ctx context.Context, node *Node) (net.Conn, string, er
 		return nil, "", err
 	}
 	destination := node.destination()
-	raw, err := N.DialParallel(ctx, c.options.Dialer, N.NetworkTCP, destination, addresses, addresses[0].Is6(), 0)
+	dialCtx, cancelDial := context.WithTimeout(ctx, dialTimeout)
+	defer cancelDial()
+	raw, err := N.DialParallel(dialCtx, c.options.Dialer, N.NetworkTCP, destination, addresses, addresses[0].Is6(), 0)
 	if err != nil {
 		return nil, "", err
 	}
@@ -129,7 +134,7 @@ func (c *Client) handshakeNode(ctx context.Context, raw net.Conn, node *Node) (n
 }
 
 func (c *Client) Probe(ctx context.Context, node *Node) (time.Duration, error) {
-	conn, host, err := c.dialNode(ctx, node)
+	conn, host, err := c.dialNode(ctx, node, connectTimeout)
 	if err != nil {
 		return 0, err
 	}
