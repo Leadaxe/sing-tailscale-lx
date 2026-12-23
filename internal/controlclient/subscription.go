@@ -121,8 +121,8 @@ func (s *subscription) poll(ctx context.Context, updates chan<- Event) {
 		if ctx.Err() != nil {
 			return
 		}
-		if response, ok := errors.AsType[*HTTPError](err); ok &&
-			(response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) {
+		// Tailscale's control server answers map requests with this status only once the node has been deleted.
+		if response, ok := errors.AsType[*HTTPError](err); ok && response.overNoise && response.StatusCode == http.StatusNotFound {
 			sendEvent(ctx, updates, AccessRevoked{})
 			return
 		}

@@ -107,6 +107,7 @@ func (c *Client) RoundTrip(request *http.Request) (*http.Response, error) {
 type HTTPError struct {
 	StatusCode int
 	RetryAfter time.Duration
+	overNoise  bool
 	message    string
 }
 
@@ -114,7 +115,7 @@ func (e *HTTPError) Error() string {
 	return F.ToString("control returned ", e.StatusCode, ": ", e.message)
 }
 
-func responseError(response *http.Response) error {
+func responseError(response *http.Response) *HTTPError {
 	defer response.Body.Close()
 	message, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
 	result := &HTTPError{
@@ -157,7 +158,9 @@ func (c *Client) request(ctx context.Context, method, path string, body any, exp
 		return nil, err
 	}
 	if response.StatusCode != expectedStatus {
-		return nil, responseError(response)
+		httpError := responseError(response)
+		httpError.overNoise = true
+		return nil, httpError
 	}
 	return response.Body, nil
 }
