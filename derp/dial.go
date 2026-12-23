@@ -19,6 +19,7 @@ import (
 	E "github.com/sagernet/sing/common/exceptions"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
+	aTLS "github.com/sagernet/sing/common/tls"
 )
 
 func (c *Client) connect(ctx context.Context, region *Region) (*ClientConn, error) {
@@ -66,7 +67,15 @@ func (c *Client) dialNode(ctx context.Context, node *Node, dialTimeout time.Dura
 	if err != nil {
 		return nil, "", err
 	}
-	conn, err := c.handshakeNode(ctx, raw, node)
+	var conn net.Conn
+	if node.TLSConfig != nil {
+		conn, err = aTLS.ClientHandshake(ctx, raw, node.TLSConfig)
+		if serverName := node.TLSConfig.ServerName(); serverName != "" {
+			destination = M.ParseSocksaddrHostPort(serverName, destination.Port)
+		}
+	} else {
+		conn, err = c.handshakeNode(ctx, raw, node)
+	}
 	if err != nil {
 		raw.Close()
 		return nil, "", err
@@ -183,6 +192,8 @@ func (c *Client) handshakeNode(ctx context.Context, raw net.Conn, node *Node) (n
 			_, err := state.PeerCertificates[0].Verify(options)
 			return err
 		}
+	} else if node.InsecureForTests {
+		config.InsecureSkipVerify = true
 	}
 	conn := tls.Client(raw, config)
 	err := conn.HandshakeContext(ctx)
