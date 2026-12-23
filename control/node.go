@@ -37,6 +37,7 @@ type Node struct {
 	AllowedIPs                    []netip.Prefix
 	Endpoints                     []netip.AddrPort
 	HomeDERP                      int
+	DERP                          string
 	Hostinfo                      Hostinfo
 	Cap                           int
 	CapMap                        map[string][]json.RawMessage

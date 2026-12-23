@@ -104,9 +104,7 @@ func (s *mapStream) apply(update *mapResponse) *control.NetworkMap {
 	next := s.network
 	if update.Node != nil {
 		next.Self = update.Node
-		if next.Self.AllowedIPs == nil {
-			next.Self.AllowedIPs = next.Self.Addresses
-		}
+		normalizeNode(next.Self)
 	}
 	if update.Domain != "" {
 		next.Domain = update.Domain
@@ -190,9 +188,7 @@ func (update *mapResponse) applyPeers(previous map[int64]*control.Node) map[int6
 		peers = make(map[int64]*control.Node, len(changes))
 	}
 	for _, peer := range changes {
-		if peer.AllowedIPs == nil {
-			peer.AllowedIPs = peer.Addresses
-		}
+		normalizeNode(peer)
 		peers[peer.ID] = peer
 	}
 	edit := func(id int64) *control.Node {
@@ -224,6 +220,16 @@ func (update *mapResponse) applyPeers(previous map[int64]*control.Node) map[int6
 		}
 	}
 	return peers
+}
+
+func normalizeNode(node *control.Node) {
+	if node.AllowedIPs == nil {
+		node.AllowedIPs = node.Addresses
+	}
+	// Tailscale's control server still sends the home DERP region of some nodes only as the port of 127.3.3.40 in DERP.
+	if home, err := netip.ParseAddrPort(node.DERP); err == nil && node.HomeDERP == 0 {
+		node.HomeDERP = int(home.Port())
+	}
 }
 
 func (change *peerChange) apply(peer *control.Node) {
