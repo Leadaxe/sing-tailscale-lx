@@ -10,6 +10,8 @@ import (
 	E "github.com/sagernet/sing/common/exceptions"
 )
 
+var errRejected = E.New("registration rejected")
+
 type RegisterRequest struct {
 	NodeKey    key.NodePublic
 	OldNodeKey key.NodePublic `json:",omitzero"`
@@ -70,7 +72,7 @@ func (c *Client) Register(ctx context.Context, request RegisterRequest) (*Regist
 			return nil, E.Cause(err, "register node")
 		}
 		if result.Error != "" {
-			return nil, E.New("register node: ", result.Error)
+			return nil, E.Cause(errRejected, "register node: ", result.Error)
 		}
 		if len(result.NodeKeySignature) == 0 {
 			return &result.RegisterResponse, nil

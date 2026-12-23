@@ -2,26 +2,25 @@ package controlclient
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/sagernet/sing-tailscale/key"
 	E "github.com/sagernet/sing/common/exceptions"
 )
 
-func (s *Session) register(ctx context.Context, interactive bool) {
+func (s *Session) register(ctx context.Context, renew bool, authKey string) {
 	privateKey := s.profile.NodeKey()
 	request := RegisterRequest{
+		AuthKey:   authKey,
 		Hostinfo:  &s.Client.options.Hostinfo,
 		Ephemeral: s.Client.options.Ephemeral,
 	}
-	if privateKey.IsZero() || interactive {
+	if privateKey.IsZero() || renew {
 		if !privateKey.IsZero() {
 			request.OldNodeKey = privateKey.Public()
 		}
 		privateKey = key.NewNode()
-		if !interactive {
-			request.AuthKey = s.Client.options.AuthKey
-		}
 	}
 	request.NodeKey = privateKey.Public()
 	log := s.Client.options.Logger
@@ -29,9 +28,17 @@ func (s *Session) register(ctx context.Context, interactive bool) {
 	var retry backoff
 	for ctx.Err() == nil {
 		response, err := s.Client.Register(ctx, request)
+		if err == nil && response.NodeKeyExpired && !request.OldNodeKey.IsZero() && request.Followup == "" {
+			err = E.New("new node key reported as expired")
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return
+			}
+			if request.AuthKey != "" && errors.Is(err, errRejected) {
+				log.WarnContext(ctx, E.Cause(err, "authenticate with auth key"))
+				request.AuthKey = ""
+				continue
 			}
 			if retry == 0 {
 				log.WarnContext(ctx, E.Cause(err, "register Tailscale node"))

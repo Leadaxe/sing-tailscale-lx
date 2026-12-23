@@ -54,6 +54,7 @@ type Session struct {
 	Client     *Client
 	ctx        context.Context
 	profile    *identity.Profile
+	authKey    string
 	registered *Registered
 	events     chan Event
 	login      operation
@@ -88,6 +89,7 @@ func NewSession(ctx context.Context, options SessionOptions) (*Session, error) {
 		Client:  client,
 		ctx:     ctx,
 		profile: profile,
+		authKey: options.AuthKey,
 		host:    options.Hostinfo,
 		events:  make(chan Event),
 		changes: make(chan struct{}, 1),
@@ -159,14 +161,18 @@ func (s *Session) Login(interactive bool) {
 	if !interactive {
 		s.maps.stop()
 	}
-	registered := s.registered
+	registered, authKey := s.registered, s.authKey
 	s.login.start(s.ctx, func(ctx context.Context) {
-		if !interactive && registered != nil {
+		if interactive {
+			s.register(ctx, true, "")
+			return
+		}
+		if registered != nil {
 			s.Client.options.Logger.DebugContext(ctx, "resuming existing node registration")
 			sendEvent(ctx, s.events, *registered)
 			return
 		}
-		s.register(ctx, interactive)
+		s.register(ctx, false, authKey)
 	})
 }
 
@@ -185,9 +191,15 @@ func (s *Session) Apply(event Event) {
 	case KeyExpired, AccessRevoked:
 		s.maps.stop()
 		s.registered = nil
+		_, expired := event.(KeyExpired)
+		if !expired {
+			s.authKey = ""
+		}
 		if s.login.cancel == nil {
-			_, expired := event.(KeyExpired)
-			s.Login(expired)
+			authKey := s.authKey
+			s.login.start(s.ctx, func(ctx context.Context) {
+				s.register(ctx, expired, authKey)
+			})
 		}
 	}
 }
