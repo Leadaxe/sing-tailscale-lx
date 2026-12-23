@@ -29,16 +29,17 @@ type Region struct {
 }
 
 type Node struct {
-	Name      string
-	RegionID  int
-	HostName  string
-	CertName  string
-	IPv4      string
-	IPv6      string
-	DERPPort  int
-	STUNPort  int
-	STUNOnly  bool
-	TLSConfig aTLS.Config `json:"-"`
+	Name             string
+	RegionID         int
+	HostName         string
+	CertName         string
+	IPv4             string
+	IPv6             string
+	DERPPort         int
+	STUNPort         int
+	STUNOnly         bool
+	InsecureForTests bool
+	TLSConfig        aTLS.Config `json:"-"`
 }
 
 func (r *Region) sameNodes(other *Region) bool {

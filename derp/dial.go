@@ -117,6 +117,8 @@ func (c *Client) handshakeNode(ctx context.Context, raw net.Conn, node *Node) (n
 			_, err := state.PeerCertificates[0].Verify(options)
 			return err
 		}
+	} else if node.InsecureForTests {
+		config.InsecureSkipVerify = true
 	}
 	conn := tls.Client(raw, config)
 	err := conn.HandshakeContext(ctx)
