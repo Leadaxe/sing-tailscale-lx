@@ -21,6 +21,7 @@ type NetworkMap struct {
 	DNS          *DNSConfig
 	PacketFilter []policy.Rule
 	SSHPolicy    *SSHPolicy
+	Health       []string // lx: warnings of the control server
 }
 
 type Node struct {

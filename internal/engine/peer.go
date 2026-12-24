@@ -17,6 +17,7 @@ type peerState struct {
 	path      *transport.Peer
 	tunnel    tunnel.Peer
 	exitStack atomic.Bool
+	session   atomic.Int64 // lx: when the current session began, unix nanoseconds
 }
 
 func (s *Session) isLocalAddress(destination netip.Addr) bool {

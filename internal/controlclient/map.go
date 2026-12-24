@@ -42,6 +42,7 @@ type mapResponse struct {
 	PacketFilters     map[string][]policy.Rule
 	UserProfiles      []control.UserProfile
 	SSHPolicy         *control.SSHPolicy
+	healthResponse    // lx
 }
 
 func (m *mapResponse) summary() string {
@@ -98,6 +99,7 @@ type peerChange struct {
 type mapStream struct {
 	network control.NetworkMap
 	filters map[string][]policy.Rule
+	health  healthState // lx
 }
 
 func (s *mapStream) apply(update *mapResponse) *control.NetworkMap {
@@ -115,6 +117,7 @@ func (s *mapStream) apply(update *mapResponse) *control.NetworkMap {
 	if update.SSHPolicy != nil {
 		next.SSHPolicy = update.SSHPolicy
 	}
+	next.Health = s.health.apply(&update.healthResponse) // lx
 	if relay := update.DERPMap; relay != nil {
 		if previous := next.DERPMap; previous != nil {
 			if relay.Regions == nil {

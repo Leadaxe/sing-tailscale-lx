@@ -140,6 +140,7 @@ func (s *Session) Update(config Config) error {
 		if p.AdvertiseDiscoKey {
 			peers[i].OnSession = s.tunnel.DiscoAdvertisement(network, p)
 		}
+		peers[i].OnSession = s.noteSession(p.Key, peers[i].OnSession) // lx
 	}
 	err := s.device.SetPeers(peers, func(index int, entry *wireguard.Peer[*peerState]) {
 		state := entry.State()

@@ -30,6 +30,9 @@ type InboxOptions struct {
 	Directory string
 	Client    *tailscale.Client
 	OnEvent   func(Event)
+	// OnCreate is called with the partial file of a receive right after it is
+	// opened, on a resumed receive too; an error fails the receive. lx
+	OnCreate func(file *os.File) error
 }
 
 type EventType uint8
@@ -68,6 +71,7 @@ type Inbox struct {
 	logger    logger.ContextLogger
 	directory string
 	onEvent   func(Event)
+	onCreate  func(*os.File) error // lx
 
 	renameAccess  sync.Mutex
 	receivedCount atomic.Int64
@@ -88,6 +92,7 @@ func NewInbox(options InboxOptions) *Inbox {
 		logger:      options.Logger,
 		directory:   options.Directory,
 		onEvent:     options.OnEvent,
+		onCreate:    options.OnCreate,
 		changed:     make(chan struct{}),
 		transfers:   make(map[string]*transfer),
 		senderNames: make(map[string]string),

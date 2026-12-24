@@ -284,6 +284,12 @@ func (t *transfer) writePartial(root *filemanager.Root, content io.Reader) (size
 	defer func() {
 		err = E.Errors(err, file.Close())
 	}()
+	if t.inbox.onCreate != nil { // lx
+		err = t.inbox.onCreate(file)
+		if err != nil {
+			return 0, E.Cause(err, "taildrop: prepare partial file")
+		}
+	}
 	if t.offset > 0 {
 		currentSize, err := file.Seek(0, io.SeekEnd)
 		if err != nil {
