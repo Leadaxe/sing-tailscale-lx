@@ -5,7 +5,7 @@ import (
 	"net/netip"
 	"slices"
 
-	E "github.com/sagernet/sing/common/exceptions"
+	"github.com/sagernet/sing/common"
 	aTLS "github.com/sagernet/sing/common/tls"
 )
 
@@ -48,7 +48,7 @@ func (r *Region) sameNodes(other *Region) bool {
 	})
 }
 
-func (n *Node) Addresses(ctx context.Context, lookup func(context.Context, string) ([]netip.Addr, error)) ([]netip.Addr, error) {
+func (n *Node) StaticAddresses() []netip.Addr {
 	var addresses []netip.Addr
 	if address, err := netip.ParseAddr(n.IPv4); err == nil && address.Is4() {
 		addresses = append(addresses, address)
@@ -56,25 +56,27 @@ func (n *Node) Addresses(ctx context.Context, lookup func(context.Context, strin
 	if address, err := netip.ParseAddr(n.IPv6); err == nil && address.Is6() {
 		addresses = append(addresses, address)
 	}
-	if n.HostName != "" && (n.IPv4 == "" || n.IPv6 == "") {
-		var resolved []netip.Addr
-		if address, err := netip.ParseAddr(n.HostName); err == nil {
-			resolved = []netip.Addr{address}
-		} else {
-			resolved, err = lookup(ctx, n.HostName)
-			if err != nil && len(addresses) == 0 {
-				return nil, err
-			}
-		}
-		for _, address := range resolved {
-			address = address.Unmap()
-			if address.Is4() && n.IPv4 == "" || address.Is6() && n.IPv6 == "" {
-				addresses = append(addresses, address)
-			}
+	return addresses
+}
+
+func (n *Node) needsLookup() bool {
+	return n.HostName != "" && (n.IPv4 == "" || n.IPv6 == "")
+}
+
+func (n *Node) LookupAddresses(ctx context.Context, lookup func(context.Context, string) ([]netip.Addr, error)) ([]netip.Addr, error) {
+	if !n.needsLookup() {
+		return nil, nil
+	}
+	var resolved []netip.Addr
+	if address, err := netip.ParseAddr(n.HostName); err == nil {
+		resolved = []netip.Addr{address}
+	} else {
+		resolved, err = lookup(ctx, n.HostName)
+		if err != nil {
+			return nil, err
 		}
 	}
-	if len(addresses) == 0 {
-		return nil, E.New("no addresses for DERP node ", n.Name)
-	}
-	return addresses, nil
+	return common.Filter(common.Map(resolved, netip.Addr.Unmap), func(address netip.Addr) bool {
+		return address.Is4() && n.IPv4 == "" || address.Is6() && n.IPv6 == ""
+	}), nil
 }

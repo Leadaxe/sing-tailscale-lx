@@ -13,7 +13,7 @@ require (
 	github.com/miekg/dns v1.1.72
 	github.com/sagernet/sing v0.9.7-0.20261221092956-36ef201ba833
 	github.com/sagernet/sing-tun v0.9.7-0.20261222081548-f52e7506fe1f
-	github.com/sagernet/sing-wireguard v0.0.0-20261222081551-31c33b456d95
+	github.com/sagernet/sing-wireguard v0.0.0-20261224114454-d60b035e83bc
 	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb
 	golang.org/x/crypto v0.59.0
 	golang.org/x/net v0.63.0

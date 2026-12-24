@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -61,14 +62,8 @@ func (n *Node) destination() M.Socksaddr {
 func (c *Client) dialNode(ctx context.Context, node *Node, dialTimeout time.Duration) (net.Conn, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
-	addresses, err := node.Addresses(ctx, c.options.Lookup)
-	if err != nil {
-		return nil, "", err
-	}
 	destination := node.destination()
-	dialCtx, cancelDial := context.WithTimeout(ctx, dialTimeout)
-	defer cancelDial()
-	raw, err := N.DialParallel(dialCtx, c.options.Dialer, N.NetworkTCP, destination, addresses, addresses[0].Is6(), 0)
+	raw, err := c.dialAddresses(ctx, node, destination, dialTimeout)
 	if err != nil {
 		return nil, "", err
 	}
@@ -90,6 +85,81 @@ func (c *Client) dialNode(ctx context.Context, node *Node, dialTimeout time.Dura
 		host = destination.String()
 	}
 	return conn, host, nil
+}
+
+func (c *Client) dialAddresses(ctx context.Context, node *Node, destination M.Socksaddr, timeout time.Duration) (net.Conn, error) {
+	dial := func(ctx context.Context, addresses []netip.Addr) (net.Conn, error) {
+		if len(addresses) == 0 {
+			return nil, E.New("no addresses for DERP node ", node.Name)
+		}
+		return N.DialParallel(ctx, c.options.Dialer, N.NetworkTCP, destination, addresses, addresses[0].Is6(), 0)
+	}
+	static := node.StaticAddresses()
+	if len(static) == 0 {
+		addresses, err := node.LookupAddresses(ctx, c.options.Lookup)
+		if err != nil {
+			return nil, err
+		}
+		ctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		return dial(ctx, addresses)
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if !node.needsLookup() {
+		return dial(ctx, static)
+	}
+	type dialResult struct {
+		net.Conn
+		error
+	}
+	results := make(chan dialResult)
+	returned := make(chan struct{})
+	defer close(returned)
+	start := func(attempt func() (net.Conn, error)) {
+		go func() {
+			conn, err := attempt()
+			select {
+			case results <- dialResult{conn, err}:
+			case <-returned:
+				if conn != nil {
+					conn.Close()
+				}
+			}
+		}()
+	}
+	staticFailed := make(chan struct{})
+	start(func() (net.Conn, error) {
+		conn, err := dial(ctx, static)
+		if err != nil {
+			close(staticFailed)
+		}
+		return conn, err
+	})
+	start(func() (net.Conn, error) {
+		select {
+		case <-time.After(N.DefaultFallbackDelay):
+		case <-staticFailed:
+		case <-ctx.Done():
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		addresses, err := node.LookupAddresses(ctx, c.options.Lookup)
+		if err != nil {
+			return nil, err
+		}
+		return dial(ctx, addresses)
+	})
+	var errors []error
+	for range 2 {
+		result := <-results
+		if result.error == nil {
+			return result.Conn, nil
+		}
+		errors = append(errors, result.error)
+	}
+	return nil, E.Errors(errors...)
 }
 
 func (c *Client) handshakeNode(ctx context.Context, raw net.Conn, node *Node) (net.Conn, error) {

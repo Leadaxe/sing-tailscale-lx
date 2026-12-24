@@ -88,7 +88,7 @@ func (n *networkSurvey) measureSTUN(active *binding, regions []*derp.Region, hom
 		interval := max(100*time.Millisecond, time.Duration(1.2*recent[region.RegionID]*float64(time.Second)))
 		resolve := common.Map(nodes, func(node *derp.Node) func() []netip.Addr {
 			return sync.OnceValue(func() []netip.Addr {
-				addresses, err := node.Addresses(ctx, n.env.Lookup)
+				addresses, err := node.LookupAddresses(ctx, n.env.Lookup)
 				if err != nil && active.ctx.Err() == nil {
 					n.env.Logger.Trace("resolve STUN server ", node.HostName, " for DERP ", region.RegionID, ": ", err)
 				}
@@ -96,6 +96,7 @@ func (n *networkSurvey) measureSTUN(active *binding, regions []*derp.Region, hom
 			})
 		})
 		for _, ipv6 := range []bool{false, true} {
+			sameFamily := func(address netip.Addr) bool { return address.Is6() == ipv6 }
 			wait.Go(func() {
 				pending, replied := context.WithCancel(ctx)
 				defer replied()
@@ -110,10 +111,11 @@ func (n *networkSurvey) measureSTUN(active *binding, regions []*derp.Region, hom
 						}
 					}
 					index := attempt % len(nodes)
-					for _, ip := range resolve[index]() {
-						if ip.Is6() != ipv6 {
-							continue
-						}
+					addresses := common.Filter(nodes[index].StaticAddresses(), sameFamily)
+					if len(addresses) == 0 {
+						addresses = common.Filter(resolve[index](), sameFamily)
+					}
+					for _, ip := range addresses {
 						destination := netip.AddrPortFrom(ip, uint16(cmp.Or(nodes[index].STUNPort, 3478)))
 						probes.Go(func() {
 							result, err := n.stun.probe(pending, active.sockets, destination)
