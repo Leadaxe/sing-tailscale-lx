@@ -82,6 +82,23 @@ func TestOnCreate(t *testing.T) {
 	if created != 2 || len(finished) != 2 || finished[1].SavedName != "resumed.txt" || finished[1].SenderID != "nSENDER" {
 		t.Fatalf("created %d, finished %+v", created, finished)
 	}
+	// The sender is forgotten with the file, deleted here or by another program.
+	if err := inbox.Delete("new.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(directory, "resumed.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if files := listed(); len(files) != 0 || len(inbox.senderNames) != 0 || len(inbox.senderIDs) != 0 {
+		t.Fatalf("listed %v, names %v, IDs %v", files, inbox.senderNames, inbox.senderIDs)
+	}
+	if err := receive("late.txt", 0, "content"); err != nil {
+		t.Fatal(err)
+	}
+	inbox.expire("late.txt" + deletedSuffix)
+	if len(inbox.senderIDs) != 0 {
+		t.Fatalf("IDs %v", inbox.senderIDs)
+	}
 	refusal = errors.New("no owner")
 	if err := receive("refused.txt", 0, "x"); !errors.Is(err, refusal) {
 		t.Fatalf("got %v", err)

@@ -83,7 +83,7 @@ type Inbox struct {
 	changed     chan struct{}
 	transfers   map[string]*transfer
 	senderNames map[string]string
-	senderIDs   map[string]string // lx: read with a name in senderNames only
+	senderIDs   map[string]string // lx: by the same names
 	unread      map[string]bool
 	expiry      map[string]*time.Timer
 }
@@ -239,16 +239,15 @@ func (i *Inbox) Files() ([]ReceivedFile, error) {
 			Name:       name,
 			Size:       information.Size(),
 			SenderName: i.senderNames[name],
+			SenderID:   i.senderIDs[name], // lx
 			ModTime:    information.ModTime(),
-		}
-		if _, known := i.senderNames[name]; known { // lx
-			file.SenderID = i.senderIDs[name]
 		}
 		files = append(files, file)
 	}
 	for name := range i.senderNames {
 		if !present[name] {
 			delete(i.senderNames, name)
+			delete(i.senderIDs, name) // lx
 			delete(i.unread, name)
 		}
 	}
@@ -401,6 +400,7 @@ func (i *Inbox) Delete(name string) error {
 	}
 	i.access.Lock()
 	delete(i.senderNames, name)
+	delete(i.senderIDs, name) // lx
 	delete(i.unread, name)
 	i.access.Unlock()
 	i.notify()
@@ -468,6 +468,7 @@ func (i *Inbox) expire(name string) {
 		}
 		i.access.Lock()
 		delete(i.senderNames, baseName)
+		delete(i.senderIDs, baseName) // lx
 		delete(i.unread, baseName)
 		i.access.Unlock()
 	}
