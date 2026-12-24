@@ -269,6 +269,7 @@ func (i *Inbox) receive(incoming *transfer, content io.Reader) (err error) {
 	}
 	i.access.Lock()
 	i.senderNames[savedName] = incoming.senderName
+	i.senderIDs[savedName] = incoming.senderID // lx
 	i.unread[savedName] = true
 	i.access.Unlock()
 	i.receivedCount.Add(1)

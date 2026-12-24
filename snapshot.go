@@ -30,6 +30,7 @@ type Snapshot struct {
 	Online    bool
 	Changed   <-chan struct{}
 	networkView
+	keyRejection error // lx
 }
 
 type networkView struct {

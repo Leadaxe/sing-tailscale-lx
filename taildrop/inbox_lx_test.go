@@ -20,6 +20,7 @@ func TestOnCreate(t *testing.T) {
 		created  int
 		refusal  error
 		finished []Event
+		listed   func() []ReceivedFile
 	)
 	inbox := &Inbox{
 		ctx: context.Background(), logger: logger.NOP(), directory: directory,
@@ -33,10 +34,22 @@ func TestOnCreate(t *testing.T) {
 		onEvent: func(event Event) {
 			if event.Type == EventReceiveFinished {
 				finished = append(finished, event)
+				for _, file := range listed() {
+					if file.Name == event.SavedName && file.SenderID != event.SenderID {
+						t.Errorf("%s is listed with the sender %q", file.Name, file.SenderID)
+					}
+				}
 			}
 		},
-		changed: make(chan struct{}), transfers: make(map[string]*transfer), senderNames: make(map[string]string),
+		changed: make(chan struct{}), transfers: make(map[string]*transfer), senderNames: make(map[string]string), senderIDs: make(map[string]string),
 		unread: make(map[string]bool), expiry: make(map[string]*time.Timer),
+	}
+	listed = func() []ReceivedFile {
+		files, err := inbox.Files()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return files
 	}
 	receive := func(name string, offset int64, content string) error {
 		return inbox.receive(&transfer{

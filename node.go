@@ -121,7 +121,7 @@ func (n *node) notify() {
 	if n.state == StateRunning {
 		active = n.session
 	}
-	snapshot := Snapshot{State: n.state, AuthURL: n.authURL, LockError: n.lockError, networkView: n.view}
+	snapshot := Snapshot{State: n.state, AuthURL: n.authURL, LockError: n.lockError, networkView: n.view, keyRejection: n.control.KeyRejection()}
 	if n.authURL != "" {
 		snapshot.State = StateNeedsLogin
 	}

@@ -51,14 +51,15 @@ func (AccessRevoked) controlEvent() {}
 func (LockFailed) controlEvent()    {}
 
 type Session struct {
-	Client     *Client
-	ctx        context.Context
-	profile    *identity.Profile
-	authKey    string
-	registered *Registered
-	events     chan Event
-	login      operation
-	maps       operation
+	keyRejection keyRejection // lx
+	Client       *Client
+	ctx          context.Context
+	profile      *identity.Profile
+	authKey      string
+	registered   *Registered
+	events       chan Event
+	login        operation
+	maps         operation
 
 	reportAccess  sync.Mutex
 	host          control.Hostinfo

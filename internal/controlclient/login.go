@@ -37,6 +37,7 @@ func (s *Session) register(ctx context.Context, renew bool, authKey string) {
 			}
 			if request.AuthKey != "" && errors.Is(err, errRejected) {
 				log.WarnContext(ctx, E.Cause(err, "authenticate with auth key"))
+				s.keyRejection.set(err) // lx
 				request.AuthKey = ""
 				continue
 			}
@@ -68,6 +69,7 @@ func (s *Session) register(ctx context.Context, renew bool, authKey string) {
 			if response.MachineAuthorized {
 				log.InfoContext(ctx, "logged in to ", s.Client.server.Host)
 			}
+			s.keyRejection.clear() // lx
 			user := response.Login
 			user.ID = response.User.ID
 			sendEvent(ctx, s.events, Registered{NodeKey: privateKey, MachineAuthorized: response.MachineAuthorized, user: user})

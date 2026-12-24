@@ -55,6 +55,7 @@ type ReceivedFile struct {
 	Name       string
 	Size       int64
 	SenderName string
+	SenderID   string // lx: stable ID of the node; empty like the name
 	ModTime    time.Time
 }
 
@@ -82,6 +83,7 @@ type Inbox struct {
 	changed     chan struct{}
 	transfers   map[string]*transfer
 	senderNames map[string]string
+	senderIDs   map[string]string // lx: read with a name in senderNames only
 	unread      map[string]bool
 	expiry      map[string]*time.Timer
 }
@@ -96,6 +98,7 @@ func NewInbox(options InboxOptions) *Inbox {
 		changed:     make(chan struct{}),
 		transfers:   make(map[string]*transfer),
 		senderNames: make(map[string]string),
+		senderIDs:   make(map[string]string),
 		unread:      make(map[string]bool),
 		expiry:      make(map[string]*time.Timer),
 	}
@@ -232,12 +235,16 @@ func (i *Inbox) Files() ([]ReceivedFile, error) {
 		if err != nil {
 			continue
 		}
-		files = append(files, ReceivedFile{
+		file := ReceivedFile{
 			Name:       name,
 			Size:       information.Size(),
 			SenderName: i.senderNames[name],
 			ModTime:    information.ModTime(),
-		})
+		}
+		if _, known := i.senderNames[name]; known { // lx
+			file.SenderID = i.senderIDs[name]
+		}
+		files = append(files, file)
 	}
 	for name := range i.senderNames {
 		if !present[name] {
