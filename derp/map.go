@@ -56,7 +56,7 @@ func (n *Node) Addresses(ctx context.Context, lookup func(context.Context, strin
 	if address, err := netip.ParseAddr(n.IPv6); err == nil && address.Is6() {
 		addresses = append(addresses, address)
 	}
-	if n.IPv4 == "" || n.IPv6 == "" {
+	if n.HostName != "" && (n.IPv4 == "" || n.IPv6 == "") {
 		var resolved []netip.Addr
 		if address, err := netip.ParseAddr(n.HostName); err == nil {
 			resolved = []netip.Addr{address}
@@ -74,7 +74,7 @@ func (n *Node) Addresses(ctx context.Context, lookup func(context.Context, strin
 		}
 	}
 	if len(addresses) == 0 {
-		return nil, E.New("no addresses for ", n.HostName)
+		return nil, E.New("no addresses for DERP node ", n.Name)
 	}
 	return addresses, nil
 }
