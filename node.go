@@ -199,7 +199,6 @@ func (n *node) handle(event controlclient.Event) {
 		n.authURL = update.URL
 		n.notify()
 		n.runtime.Logger.Info("waiting for authentication: ", update.URL)
-		n.client.browseURL(update.URL)
 	case controlclient.Registered:
 		if n.session != nil && n.nodeKey != update.NodeKey.Public() {
 			n.leave()

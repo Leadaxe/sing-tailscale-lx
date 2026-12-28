@@ -72,7 +72,7 @@ func (c *Client) Watch(ctx context.Context, request MapRequest, onChange func(*c
 	var stream mapStream
 	var lock *lockInfo
 	var compressed, decoded []byte
-	var lastPing, lastURL string
+	var lastPing string
 	for {
 		var size uint32
 		err = binary.Read(body, binary.LittleEndian, &size)
@@ -100,10 +100,6 @@ func (c *Client) Watch(ctx context.Context, request MapRequest, onChange func(*c
 		if ping := update.PingRequest; ping != nil && ping.URL != lastPing {
 			lastPing = ping.URL
 			go c.answerPing(ctx, ping)
-		}
-		if update.PopBrowserURL != "" && update.PopBrowserURL != lastURL {
-			lastURL = update.PopBrowserURL
-			c.options.OnBrowseURL(lastURL)
 		}
 		if update.KeepAlive {
 			continue
