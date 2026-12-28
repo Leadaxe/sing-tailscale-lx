@@ -36,16 +36,16 @@ type Options struct {
 
 type Manager struct {
 	ctx        context.Context
+	cancel     context.CancelFunc
 	logger     logger.ContextLogger
 	client     Client
 	directory  string
 	httpClient *http.Client
 	now        func() time.Time
 
-	access    sync.Mutex
-	cache     map[string]*cachedPair
-	issuance  singleflight.Group
-	accountMu sync.Mutex
+	access   sync.Mutex
+	cache    map[string]*cachedPair
+	issuance singleflight.Group
 }
 
 type Pair struct {
@@ -67,8 +67,10 @@ func New(options Options) *Manager {
 	if options.Logger == nil {
 		options.Logger = logger.NOP()
 	}
+	ctx, cancel := context.WithCancel(options.Context)
 	manager := &Manager{
-		ctx:        options.Context,
+		ctx:        ctx,
+		cancel:     cancel,
 		logger:     options.Logger,
 		client:     options.Client,
 		directory:  options.Directory,
@@ -79,6 +81,13 @@ func New(options Options) *Manager {
 	options.Client.HandleC2N("GET /tls-cert-status", http.HandlerFunc(manager.serveStatus))
 	go manager.renewLoop()
 	return manager
+}
+
+func (m *Manager) Close() error {
+	m.access.Lock()
+	defer m.access.Unlock()
+	m.cancel()
+	return nil
 }
 
 func (m *Manager) renewLoop() {
@@ -130,6 +139,10 @@ func (m *Manager) Get(ctx context.Context, name string, minValidity time.Duratio
 		return nil, E.New("certificate domain not authorized: ", name)
 	}
 	m.access.Lock()
+	if err := ctx.Err(); err != nil {
+		m.access.Unlock()
+		return nil, err
+	}
 	entry, err := m.cached(domain)
 	if err != nil {
 		m.access.Unlock()
@@ -170,6 +183,9 @@ func (m *Manager) renew(domain string) <-chan singleflight.Result {
 		}
 		m.access.Lock()
 		defer m.access.Unlock()
+		if err = orderCtx.Err(); err != nil {
+			return nil, err
+		}
 		path := m.path(domain)
 		err = filemanager.WriteFileAtomic(m.ctx, path+".key", fresh.PrivateKeyPEM, 0o600)
 		if err != nil {
@@ -189,6 +205,9 @@ func (m *Manager) path(domain string) string {
 }
 
 func (m *Manager) cached(domain string) (*cachedPair, error) {
+	if err := m.ctx.Err(); err != nil {
+		return nil, err
+	}
 	if pair := m.cache[domain]; pair != nil {
 		return pair, nil
 	}

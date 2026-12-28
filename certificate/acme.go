@@ -21,8 +21,11 @@ import (
 )
 
 func (m *Manager) account() (*ecdsa.PrivateKey, error) {
-	m.accountMu.Lock()
-	defer m.accountMu.Unlock()
+	m.access.Lock()
+	defer m.access.Unlock()
+	if err := m.ctx.Err(); err != nil {
+		return nil, err
+	}
 	path := filepath.Join(m.directory, "acme-account.key.pem")
 	data, err := filemanager.ReadFile(m.ctx, path)
 	if err == nil {

@@ -11,7 +11,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 
 	"github.com/sagernet/sing-tailscale/control"
@@ -23,9 +22,9 @@ import (
 	"github.com/sagernet/sing-tailscale/key"
 	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common/buf"
-	C "github.com/sagernet/sing/common/control"
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/logger"
+	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 
 	"github.com/miekg/dns"
@@ -101,12 +100,19 @@ type Client struct {
 	magicDNS    *magicDNSServer
 }
 
+type activity struct {
+	context.Context
+	cancel context.CancelFunc
+}
+
 type publication struct {
+	active   *activity
 	snapshot *Snapshot
 	session  *engine.Session
 }
 
 type change struct {
+	active *activity
 	ctx    context.Context
 	apply  func(*node) error
 	result chan error
@@ -131,7 +137,7 @@ func NewClient(options Options) *Client {
 		peerAPIPort: uint16(32768 + rand.N(61000-32768)),
 	}
 	c.peerAPI = newPeerAPIServer(c)
-	c.publish(Snapshot{State: StateNoState, networkView: emptyView()}, nil)
+	c.publish(Snapshot{State: StateNoState, networkView: emptyView()}, nil, nil)
 	return c
 }
 
@@ -145,8 +151,6 @@ func (c *Client) Start(ctx context.Context, options StartOptions) error {
 		return E.New("missing interface finder")
 	case options.Lookup == nil:
 		return E.New("missing DNS lookup")
-	case options.ListenPacket == nil:
-		return E.New("missing UDP listener")
 	case options.Configure == nil:
 		return E.New("missing interface configurator")
 	case options.WriteInbound == nil || options.NewOutboundQueue == nil:
@@ -193,29 +197,19 @@ func (c *Client) Start(ctx context.Context, options StartOptions) error {
 	c.cancel = cancel
 	c.control = session
 	c.runtime = options
+	c.runtime.PeerDialer = &activeDialer{client: c, dialer: options.PeerDialer}
 	c.magicDNS = &magicDNSServer{ctx: ctx, client: c}
 	c.peerAPI.start(ctx)
-	var interfaceAccess sync.Mutex
-	interfaces := options.InterfaceFinder.Interfaces()
-	element := options.InterfaceFinder.RegisterInterfaceUpdateCallback(func(updated []C.Interface) {
-		interfaceAccess.Lock()
-		changed := !slices.EqualFunc(interfaces, updated, C.Interface.Equals)
-		interfaces = updated
-		interfaceAccess.Unlock()
-		if changed {
-			c.Rebind()
-		}
-	})
-	c.unwatch = func() { options.InterfaceFinder.UnregisterInterfaceUpdateCallback(element) }
+	c.unwatch = options.WatchInterfaces(c.Rebind)
 	n := &node{
 		ctx:         ctx,
 		options:     c.options,
 		runtime:     options,
 		control:     session,
 		discoKey:    disco,
-		publish:     c.publish,
 		view:        emptyView(),
 		exit:        c.options.ExitNode,
+		exitStacks:  engine.ExitStacks{New: options.NewExitNodeStack},
 		client:      c,
 		peerAPIPort: c.peerAPIPort,
 		disableIPv6: c.options.SystemInterface && !systemIPv6Available(),
@@ -223,7 +217,7 @@ func (c *Client) Start(ctx context.Context, options StartOptions) error {
 	if c.suspended.Load() {
 		n.transition(StateStopped, nil)
 	} else {
-		n.transition(StateStarting, nil)
+		n.resume()
 	}
 	go n.run(c)
 	return nil
@@ -234,7 +228,7 @@ func (c *Client) ipnVersion() string {
 }
 
 func (c *Client) browseURL(url string) {
-	if c.runtime.OnBrowseURL != nil {
+	if c.runtime.OnBrowseURL != nil && c.Snapshot().State != StateStopped {
 		c.runtime.OnBrowseURL(url)
 	}
 }
@@ -250,30 +244,69 @@ func (c *Client) Close() error {
 }
 
 func (c *Client) Snapshot() *Snapshot {
-	return c.current.Load().snapshot
+	return c.state().snapshot
 }
 
-func (c *Client) publish(next Snapshot, session *engine.Session) {
+func (c *Client) state() *publication {
+	current := c.current.Load()
+	if current.active != nil && (c.suspended.Load() || current.active.Err() != nil) {
+		return &publication{snapshot: &Snapshot{
+			State:       StateStopped,
+			Changed:     current.snapshot.Changed,
+			networkView: current.snapshot.networkView,
+		}}
+	}
+	return current
+}
+
+func (c *Client) publish(next Snapshot, session *engine.Session, active *activity) {
 	previous := c.changed
 	c.changed = make(chan struct{})
 	next.Changed = c.changed
 	next.Online = session != nil
-	c.current.Store(&publication{snapshot: &next, session: session})
+	c.current.Store(&publication{snapshot: &next, session: session, active: active})
 	if previous != nil {
 		close(previous)
 	}
 }
 
-func (c *Client) change(ctx context.Context, apply func(*node) error) error {
-	if c.Snapshot().State == StateNoState {
-		return ErrNotReady
+func (c *Client) activity() (*activity, error) {
+	current := c.state()
+	if current.snapshot.State == StateNoState {
+		return nil, ErrNotReady
 	}
-	request := change{ctx: ctx, apply: apply, result: make(chan error, 1)}
+	if current.active == nil {
+		return nil, ErrSuspended
+	}
+	return current.active, nil
+}
+
+func (c *Client) activeContext(ctx context.Context) (context.Context, context.CancelFunc, error) {
+	active, err := c.activity()
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(active, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}, nil
+}
+
+func (c *Client) change(ctx context.Context, apply func(*node) error) error {
+	active, err := c.activity()
+	if err != nil {
+		return err
+	}
+	request := change{ctx: ctx, active: active, apply: apply, result: make(chan error, 1)}
 	select {
 	case <-c.done:
 		return net.ErrClosed
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-active.Done():
+		return ErrSuspended
 	case c.changes <- request:
 	}
 	select {
@@ -311,22 +344,32 @@ func (c *Client) SetExitNode(ctx context.Context, stableID string) error {
 
 func (c *Client) Reauthenticate(ctx context.Context) error {
 	return c.change(ctx, func(n *node) error {
-		n.login(true)
+		if n.logout != nil {
+			return E.New("logout in progress")
+		}
+		n.login()
 		return nil
 	})
 }
 
 func (c *Client) Logout(ctx context.Context) error {
-	return c.change(ctx, func(n *node) error {
-		loggedOut, err := n.control.Logout(ctx)
-		if loggedOut {
-			n.leave()
-			n.manualLogin = true
-			n.authURL = ""
-			n.transition(StateStarting, nil)
+	var pending *logout
+	err := c.change(ctx, func(n *node) error {
+		if n.logout == nil {
+			n.logout = &logout{result: n.control.StartLogout(ctx), done: make(chan struct{})}
 		}
-		return err
+		pending = n.logout
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-pending.done:
+		return pending.err
+	}
 }
 
 func (c *Client) CertificateDomains() []string {
@@ -341,19 +384,57 @@ func (c *Client) SetDNS(ctx context.Context, name, value string) error {
 	if !c.Snapshot().Online {
 		return ErrNotReady
 	}
+	ctx, cancel, err := c.activeContext(ctx)
+	if err != nil {
+		return err
+	}
+	defer cancel()
 	return c.control.SetDNS(ctx, name, value)
 }
 
 func (c *Client) SSHAction(ctx context.Context, url string) (*control.SSHAction, error) {
+	ctx, cancel, err := c.activeContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
 	return c.control.Client.SSHAction(ctx, url)
 }
 
 func (c *Client) ReportSSHEvent(ctx context.Context, url string, event control.SSHEvent) error {
+	ctx, cancel, err := c.activeContext(ctx)
+	if err != nil {
+		return err
+	}
+	defer cancel()
 	return c.control.Client.ReportSSHEvent(ctx, url, event)
 }
 
 func (c *Client) PeerDialer() N.Dialer {
 	return c.runtime.PeerDialer
+}
+
+type activeDialer struct {
+	client *Client
+	dialer N.Dialer
+}
+
+func (d *activeDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+	ctx, cancel, err := d.client.activeContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	return d.dialer.DialContext(ctx, network, destination)
+}
+
+func (d *activeDialer) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+	ctx, cancel, err := d.client.activeContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	return d.dialer.ListenPacket(ctx, destination)
 }
 
 func (c *Client) HasNodeKey(publicKey key.NodePublic) bool {
@@ -368,34 +449,48 @@ func (c *Client) Rebind() {
 }
 
 func (c *Client) SetSuspended(suspended bool) {
-	if c.suspended.Swap(suspended) != suspended {
-		select {
-		case c.wake <- struct{}{}:
-		default:
+	if c.suspended.Swap(suspended) == suspended {
+		return
+	}
+	if suspended {
+		if active := c.current.Load().active; active != nil {
+			active.cancel()
 		}
+	}
+	select {
+	case c.wake <- struct{}{}:
+	default:
 	}
 }
 
-var ErrNotReady = E.New("Tailscale is not ready yet")
+var (
+	ErrNotReady  = E.New("Tailscale is not ready yet")
+	ErrSuspended = E.Cause(context.Canceled, "Tailscale endpoint suspended")
+)
 
 func (c *Client) WaitReady(ctx context.Context) error {
+	var active *activity
 	for {
-		snapshot := c.Snapshot()
-		if snapshot.Online {
+		current := c.state()
+		if c.suspended.Load() || active != nil && active != current.active {
+			return ErrSuspended
+		}
+		if current.snapshot.Online {
 			return nil
 		}
+		active = current.active
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-c.done:
 			return net.ErrClosed
-		case <-snapshot.Changed:
+		case <-current.snapshot.Changed:
 		}
 	}
 }
 
 func (c *Client) OutboundQueue(destination netip.Addr) *tun.OutboundQueue {
-	session := c.current.Load().session
+	session := c.state().session
 	if session == nil {
 		return nil
 	}
@@ -403,7 +498,7 @@ func (c *Client) OutboundQueue(destination netip.Addr) *tun.OutboundQueue {
 }
 
 func (c *Client) WriteBuffers(packets []*buf.Buffer) {
-	session := c.current.Load().session
+	session := c.state().session
 	if session == nil {
 		buf.ReleaseMulti(packets)
 		return
@@ -412,7 +507,7 @@ func (c *Client) WriteBuffers(packets []*buf.Buffer) {
 }
 
 func (c *Client) WritePackets(packets [][]byte) {
-	session := c.current.Load().session
+	session := c.state().session
 	if session == nil {
 		return
 	}
@@ -420,7 +515,7 @@ func (c *Client) WritePackets(packets [][]byte) {
 }
 
 func (c *Client) Stats(publicKey key.NodePublic) Stats {
-	session := c.current.Load().session
+	session := c.state().session
 	if session == nil {
 		return Stats{}
 	}

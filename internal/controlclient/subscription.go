@@ -19,12 +19,15 @@ type subscription struct {
 	nodeKey key.NodePublic
 }
 
-func (s *Session) subscribe(ctx context.Context) {
+func (s *Session) subscribe(ctx context.Context, previous *control.NetworkMap) {
 	ctx, cancel := context.WithCancel(ctx)
 	sub := subscription{Session: s, nodeKey: s.profile.NodeKey().Public()}
 	updates := make(chan Event)
 	var workers sync.WaitGroup
 	workers.Go(func() {
+		if previous != nil && !sendEvent(ctx, updates, MapUpdated{Network: previous}) {
+			return
+		}
 		sub.poll(ctx, updates)
 	})
 	workers.Go(func() {

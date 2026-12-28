@@ -67,10 +67,11 @@ func TestPeerRelay(t *testing.T) {
 	newNode := func(relay bool) *relayNode {
 		t.Helper()
 		env := transport.Environment{
-			Logger:          logger.NOP(),
-			DERPDialer:      N.SystemDialer,
-			TLSConfig:       &tls.Config{RootCAs: roots},
-			InterfaceFinder: control.NewDefaultInterfaceFinder(),
+			Logger:              logger.NOP(),
+			DERPDialer:          N.SystemDialer,
+			TLSConfig:           &tls.Config{RootCAs: roots},
+			InterfaceFinder:     control.NewDefaultInterfaceFinder(),
+			PeerInterfaceFinder: control.NewInterfaceFinder(func() ([]control.Interface, error) { return nil, nil }),
 		}
 		opt := transport.Options{
 			Context:         ctx,

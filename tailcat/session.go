@@ -3,7 +3,6 @@ package tailcat
 import (
 	"context"
 	"net/netip"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,7 +17,6 @@ import (
 	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
-	"github.com/sagernet/sing/common/control"
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/logger"
 	N "github.com/sagernet/sing/common/network"
@@ -169,22 +167,12 @@ func newSession(ctx context.Context, e *endpoint, appName string, discoKey key.D
 		cancel()
 		return nil, E.Errors(E.Cause(err, "create stack"), s.engine.Close())
 	}
-	finder := e.environment.InterfaceFinder
-	var interfaceAccess sync.Mutex
-	interfaces := finder.Interfaces()
-	element := finder.RegisterInterfaceUpdateCallback(func(updated []control.Interface) {
-		interfaceAccess.Lock()
-		changed := !slices.EqualFunc(interfaces, updated, control.Interface.Equals)
-		interfaces = updated
-		interfaceAccess.Unlock()
-		if changed {
-			select {
-			case s.rebind <- struct{}{}:
-			default:
-			}
+	s.unwatch = e.environment.WatchInterfaces(func() {
+		select {
+		case s.rebind <- struct{}{}:
+		default:
 		}
 	})
-	s.unwatch = func() { finder.UnregisterInterfaceUpdateCallback(element) }
 	config.Transport.DERPMap = regionMap(region)
 	s.config = config
 	err = s.engine.Update(config)

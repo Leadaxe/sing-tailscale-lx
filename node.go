@@ -2,6 +2,7 @@ package tailscale
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"time"
 
@@ -13,20 +14,28 @@ import (
 	E "github.com/sagernet/sing/common/exceptions"
 )
 
+var errStartTunnel = E.New("start tunnel")
+
+type logout struct {
+	result <-chan error
+	done   chan struct{}
+	err    error
+}
+
 type node struct {
 	ctx     context.Context
+	active  *activity
 	options Options
 	runtime StartOptions
 	control *controlclient.Session
-	publish func(Snapshot, *engine.Session)
 
-	state       string
-	authURL     string
-	manualLogin bool
-	lockError   error
-	view        networkView
-	exit        string
-	exitStacks  map[string]*exitStack
+	state      string
+	authURL    string
+	logout     *logout
+	lockError  error
+	view       networkView
+	exit       string
+	exitStacks engine.ExitStacks
 
 	session     *engine.Session
 	nodeKey     key.NodePublic
@@ -47,42 +56,66 @@ type node struct {
 func (n *node) run(c *Client) {
 	defer close(c.done)
 	defer func() {
+		n.waitLogout()
+		if c.suspended.Load() {
+			n.control.Suspend()
+		}
+		n.active = nil
 		n.leave()
 		n.authURL = ""
 		n.transition(StateStopped, nil)
 		n.runtime.Logger.Debug("closed node")
 	}()
-	if n.state == StateStarting {
-		n.control.Login(false)
-	}
 	for {
+		events, retry := n.control.Events(), n.retry
+		var logoutResult <-chan error
+		if n.logout != nil {
+			// Keep the identity being expired stable until the control server replies.
+			events, retry = nil, nil
+			logoutResult = n.logout.result
+		}
 		select {
 		case <-n.ctx.Done():
 			return
 		case request := <-c.changes:
 			err := request.ctx.Err()
+			if err == nil && request.active.Err() != nil {
+				err = ErrSuspended
+			}
 			if err == nil {
 				err = request.apply(n)
 			}
 			request.result <- err
-		case event := <-n.control.Events():
-			n.control.Apply(event)
-			n.handle(event, c.suspended.Load())
-		case <-n.retry:
-			n.handle(n.pending, c.suspended.Load())
+		case err := <-logoutResult:
+			n.finishLogout(err)
+		case event := <-events:
+			if n.active != nil && n.active.Err() == nil {
+				n.control.Apply(event)
+				n.handle(event)
+			}
+		case <-retry:
+			if n.active.Err() == nil {
+				n.handle(n.pending)
+			}
 		case <-c.wake:
-			if c.suspended.Load() {
+			if n.active != nil && (n.active.Err() != nil || c.suspended.Load()) {
 				n.suspend()
-			} else if n.state == StateStopped {
-				n.login(false)
+			}
+			if n.active == nil && !c.suspended.Load() {
+				n.resume()
 			}
 		case <-c.rebind:
+			if n.active == nil || n.active.Err() != nil {
+				continue
+			}
 			if n.state == StateRunning {
 				if err := n.rebind(); err != nil {
 					n.runtime.Logger.Warn(E.Cause(err, "rebind tunnel"))
 				} else {
 					n.runtime.Logger.Debug("rebound tunnel to updated network")
 				}
+			} else if n.pending != nil && n.retry == nil && n.logout == nil {
+				n.handle(n.pending)
 			}
 		}
 	}
@@ -117,29 +150,47 @@ func (n *node) transition(state string, lockError error) {
 }
 
 func (n *node) notify() {
-	var active *engine.Session
+	var session *engine.Session
 	if n.state == StateRunning {
-		active = n.session
+		session = n.session
 	}
 	snapshot := Snapshot{State: n.state, AuthURL: n.authURL, LockError: n.lockError, networkView: n.view, keyRejection: n.control.KeyRejection()}
 	if n.authURL != "" {
 		snapshot.State = StateNeedsLogin
 	}
-	n.control.SetHostinfo(n.view.exitID(), n.services, active != nil)
-	n.publish(snapshot, active)
+	n.control.SetHostinfo(n.view.exitID(), n.services, session != nil)
+	n.client.publish(snapshot, session, n.active)
 }
 
-func (n *node) login(interactive bool) {
+func (n *node) login() {
 	n.pending, n.retry = nil, nil
-	n.manualLogin = interactive
 	n.authURL = ""
-	if n.state != StateRunning {
+	if n.state != StateRunning || n.session == nil {
 		n.transition(StateStarting, nil)
 	}
-	n.control.Login(interactive)
+	n.control.Login(true)
 }
 
-func (n *node) handle(event controlclient.Event, suspended bool) {
+func (n *node) waitLogout() {
+	if n.logout != nil {
+		n.finishLogout(<-n.logout.result)
+	}
+}
+
+func (n *node) finishLogout(err error) {
+	if err == nil {
+		err = n.control.FinishLogout()
+		n.leave()
+		if n.active.Err() == nil {
+			n.login()
+		}
+	}
+	n.logout.err = err
+	close(n.logout.done)
+	n.logout = nil
+}
+
+func (n *node) handle(event controlclient.Event) {
 	_, retryingMap := n.pending.(controlclient.MapUpdated)
 	n.pending, n.retry = nil, nil
 	var err error
@@ -153,12 +204,7 @@ func (n *node) handle(event controlclient.Event, suspended bool) {
 		if n.session != nil && n.nodeKey != update.NodeKey.Public() {
 			n.leave()
 		}
-		n.manualLogin = false
 		n.authURL = ""
-		if suspended {
-			n.suspend()
-			return
-		}
 		if !update.MachineAuthorized {
 			n.revoke(StateNeedsMachineAuth, nil)
 		} else {
@@ -166,10 +212,6 @@ func (n *node) handle(event controlclient.Event, suspended bool) {
 		}
 		err = n.watch(update.NodeKey)
 	case controlclient.MapUpdated:
-		if suspended {
-			n.suspend()
-			return
-		}
 		if !update.Network.Self.MachineAuthorized {
 			n.revoke(StateNeedsMachineAuth, nil)
 			return
@@ -198,7 +240,9 @@ func (n *node) handle(event controlclient.Event, suspended bool) {
 	if err != nil {
 		n.runtime.Logger.Error(err)
 		n.pending = event
-		n.retry = time.After(5 * time.Second)
+		if n.runtime.UDPDetour != nil || !errors.Is(err, errStartTunnel) {
+			n.retry = time.After(5 * time.Second)
+		}
 	}
 }
 
@@ -240,22 +284,13 @@ func (n *node) apply(network *control.NetworkMap, exit string, online bool) erro
 		if err = n.session.Update(next.session); err != nil {
 			return E.Cause(err, "configure tunnel")
 		}
-		for id, stack := range n.exitStacks {
-			peer := next.view.peersByID[id]
-			if peer == nil {
-				continue
-			}
-			err = stack.link.Attach(n.session, peer.Key, stack.WriteInboundBuffers)
-			if err != nil {
-				return E.Cause(err, "update exit node ", id)
-			}
-		}
+		n.bindExitStacks(&next.view)
 		if err = n.configure(next.device); err != nil {
 			return E.Cause(err, "configure interface")
 		}
 		if resume {
 			if err = n.session.Resume(); err != nil {
-				return E.Cause(err, "start tunnel")
+				return E.Cause1(errStartTunnel, err)
 			}
 			if n.view.Network != nil {
 				n.runtime.Logger.Debug("resumed node")

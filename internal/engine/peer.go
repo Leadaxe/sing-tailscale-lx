@@ -13,11 +13,13 @@ import (
 	"github.com/sagernet/sing/common/buf"
 )
 
+type Peer = wireguard.Peer[*peerState]
+
 type peerState struct {
-	path      *transport.Peer
-	tunnel    tunnel.Peer
-	exitStack atomic.Bool
-	session   atomic.Int64 // lx: when the current session began, unix nanoseconds
+	path    *transport.Peer
+	tunnel  tunnel.Peer
+	exit    atomic.Pointer[exitStack]
+	session atomic.Int64 // lx: when the current session began, unix nanoseconds
 }
 
 func (s *Session) isLocalAddress(destination netip.Addr) bool {
@@ -25,7 +27,7 @@ func (s *Session) isLocalAddress(destination netip.Addr) bool {
 	return network != nil && network.IsLocalAddress(destination)
 }
 
-func (s *Session) lookup(destination netip.Addr) *wireguard.Peer[*peerState] {
+func (s *Session) lookup(destination netip.Addr) *Peer {
 	if s.isLocalAddress(destination) {
 		return nil
 	}

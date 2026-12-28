@@ -2,6 +2,8 @@ package tailscale
 
 import (
 	"context"
+	"fmt"
+	"hash/fnv"
 	"maps"
 	"net"
 	"net/netip"
@@ -40,6 +42,7 @@ type DNS struct {
 	hosts            map[string]dnsResult
 	subdomains       map[string]bool
 	exitNodeFilters  []string
+	environment      []string
 }
 
 type dnsResult struct {
@@ -75,8 +78,11 @@ func newDNS(network *control.NetworkMap, view, previous *networkView, client *Cl
 			resolver := d.resolvers[resolverConfig.Addr]
 			if resolver == nil {
 				resolver = previous.DNS.resolvers[resolverConfig.Addr]
-				if resolver == nil || !equalResolver(resolver.config, resolverConfig) || !slices.Equal(previous.routeKeys(*resolver.targets.Load()), view.routeKeys(*resolver.targets.Load())) {
+				if resolver == nil || !equalResolver(resolver.config, resolverConfig) {
 					resolver = newResolver(resolverConfig, client)
+				} else if targets := resolver.targets.Load(); !slices.Equal(previous.routeKeys(*targets), view.routeKeys(*targets)) {
+					resolver = newResolver(resolverConfig, client)
+					resolver.targets.Store(targets)
 				}
 				if resolver == nil {
 					continue
@@ -148,7 +154,28 @@ func newDNS(network *control.NetworkMap, view, previous *networkView, client *Cl
 	if d.equal(previous.DNS) {
 		return previous.DNS
 	}
+	digest := fnv.New64a()
+	fmt.Fprintf(digest, "%t %q %q\n", d.magic, d.Suffix, d.SearchDomains)
+	describe := func(resolvers []*Resolver) {
+		for _, resolver := range resolvers {
+			fmt.Fprintf(digest, "resolver %q %v %q\n", resolver.config.Addr, resolver.Bootstrap(), view.routeKeys(*resolver.targets.Load()))
+		}
+	}
+	describe(d.DefaultResolvers)
+	for _, domain := range slices.Sorted(maps.Keys(d.Routes)) {
+		fmt.Fprintf(digest, "route %q\n", domain)
+		describe(d.Routes[domain])
+	}
+	for _, name := range slices.Sorted(maps.Keys(d.hosts)) {
+		host := d.hosts[name]
+		fmt.Fprintf(digest, "host %q %v %q %t\n", name, host.addresses, host.ptr, d.subdomains[name])
+	}
+	d.environment = []string{strconv.FormatUint(digest.Sum64(), 16)}
 	return d
+}
+
+func (d *DNS) Environment() []string {
+	return d.environment
 }
 
 func newResolver(config control.Resolver, client *Client) *Resolver {
@@ -192,8 +219,8 @@ func (r *Resolver) Bootstrap() []netip.Addr {
 	return r.config.BootstrapResolution
 }
 
-func (r *Resolver) route(address netip.Addr) N.Dialer {
-	if peer, prefix := r.client.Snapshot().Route(address); peer != nil {
+func (r *Resolver) route(snapshot *Snapshot, address netip.Addr) N.Dialer {
+	if peer, prefix := snapshot.Route(address); peer != nil {
 		r.client.runtime.Logger.Trace("dial DNS resolver ", address, " via ", prefix, " on peer ", peerName(peer))
 		return r.client.runtime.PeerDialer
 	}
@@ -201,13 +228,27 @@ func (r *Resolver) route(address netip.Addr) N.Dialer {
 	return r.client.runtime.DirectDialer
 }
 
+func (r *Resolver) snapshot() (*Snapshot, error) {
+	snapshot := r.client.Snapshot()
+	if snapshot.State == StateStopped {
+		return nil, ErrSuspended
+	}
+	if snapshot.DNS.resolvers[r.config.Addr] != r {
+		return nil, ErrNotReady
+	}
+	return snapshot, nil
+}
+
 func (r *Resolver) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+	snapshot, err := r.snapshot()
+	if err != nil {
+		return nil, err
+	}
 	if !destination.IsDomain() {
-		return r.route(destination.Addr).DialContext(ctx, network, destination)
+		return r.route(snapshot, destination.Addr).DialContext(ctx, network, destination)
 	}
 	addresses := r.config.BootstrapResolution
 	if len(addresses) == 0 {
-		var err error
 		addresses, err = r.client.runtime.Lookup(ctx, destination.Fqdn)
 		if err != nil {
 			return nil, err
@@ -218,7 +259,11 @@ func (r *Resolver) DialContext(ctx context.Context, network string, destination 
 }
 
 func (r *Resolver) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
-	return r.route(destination.Addr).ListenPacket(ctx, destination)
+	snapshot, err := r.snapshot()
+	if err != nil {
+		return nil, err
+	}
+	return r.route(snapshot, destination.Addr).ListenPacket(ctx, destination)
 }
 
 func (s *networkView) routeKeys(addresses []netip.Addr) []string {

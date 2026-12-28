@@ -20,7 +20,7 @@ func (c *Client) LocalService(network string, source, destination netip.AddrPort
 	snapshot := c.Snapshot()
 	address := destination.Addr().Unmap()
 	if c.options.SystemInterface && (address == MagicDNS4 || address == MagicDNS6) {
-		if destination.Port() == 53 && (network == N.NetworkTCP || network == N.NetworkUDP) && snapshot.IsLocalAddress(source.Addr().Unmap()) {
+		if snapshot.State != StateStopped && destination.Port() == 53 && (network == N.NetworkTCP || network == N.NetworkUDP) && snapshot.IsLocalAddress(source.Addr().Unmap()) {
 			return LocalServiceDNS
 		}
 		return LocalServiceReject

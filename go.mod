@@ -8,17 +8,14 @@ require (
 	github.com/fxamacker/cbor/v2 v2.9.3
 	github.com/gaissmai/bart v0.29.0
 	github.com/hdevalence/ed25519consensus v0.2.0
-	github.com/huin/goupnp v1.3.0
 	github.com/klauspost/compress v1.20.2
 	github.com/miekg/dns v1.1.72
-	github.com/sagernet/sing v0.9.7-0.20261221092956-36ef201ba833
-	github.com/sagernet/sing-tun v0.9.7-0.20261222081548-f52e7506fe1f
-	github.com/sagernet/sing-wireguard v0.0.0-20261224114454-d60b035e83bc
+	github.com/sagernet/sing v0.9.7-0.20261228055619-d56611d3a94d
+	github.com/sagernet/sing-tun v0.9.7-0.20261228091243-a487cbded42e
+	github.com/sagernet/sing-wireguard v0.0.0-20261228091408-f65efc98dbd8
 	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb
 	golang.org/x/crypto v0.59.0
-	golang.org/x/net v0.63.0
 	golang.org/x/sync v0.25.0
-	golang.org/x/sys v0.50.0
 	golang.org/x/time v0.16.0
 )
 
@@ -39,5 +36,7 @@ require (
 	github.com/x448/float16 v0.8.4 // indirect
 	golang.org/x/exp v0.0.0-20250711185948-6ae5c78190dc // indirect
 	golang.org/x/mod v0.31.0 // indirect
+	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/tools v0.40.0 // indirect
 )

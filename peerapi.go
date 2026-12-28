@@ -65,10 +65,19 @@ func (c *Client) HandlePeerAPI(pattern string, handler http.Handler) {
 }
 
 func (c *Client) ServePeerAPI(conn net.Conn, source, destination netip.AddrPort) {
-	select {
-	case c.peerAPI.conns <- &peerAPIConn{Conn: conn, source: source, destination: destination}:
-	case <-c.peerAPI.done:
+	active := c.state().active
+	if active == nil {
 		conn.Close()
+		return
+	}
+	peerConn := &peerAPIConn{Conn: conn, source: source, destination: destination}
+	peerConn.stop = context.AfterFunc(active, func() { conn.Close() })
+	select {
+	case c.peerAPI.conns <- peerConn:
+	case <-active.Done():
+		peerConn.Close()
+	case <-c.peerAPI.done:
+		peerConn.Close()
 	}
 }
 
@@ -200,8 +209,14 @@ func (l *peerAPIListener) Addr() net.Addr {
 
 type peerAPIConn struct {
 	net.Conn
+	stop        func() bool
 	source      netip.AddrPort
 	destination netip.AddrPort
+}
+
+func (c *peerAPIConn) Close() error {
+	c.stop()
+	return c.Conn.Close()
 }
 
 func (c *peerAPIConn) LocalAddr() net.Addr {

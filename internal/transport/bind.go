@@ -21,7 +21,7 @@ type binding struct {
 
 func (t *Transport) Rebind() error {
 	t.unbind()
-	local := readLocalNetwork(t.env.InterfaceFinder)
+	local := readLocalNetwork(t.env.peerInterfaces())
 	mtu := max(t.mtu, min(local.mtu, maxDiscoProbeSize))
 	ctx, cancel := context.WithCancel(t.ctx)
 	if t.relay != nil {
@@ -30,24 +30,24 @@ func (t *Transport) Rebind() error {
 			return E.Cause(err, "listen for peer relay")
 		}
 	}
-	sockets, err := t.env.listenPair(ctx, t.listenPort, t.port, mtu, t.headroom)
+	sockets, err := t.listenSockets(ctx, t.listenPort, t.port, mtu, t.headroom)
 	switch {
-	case err == nil && t.env.UDPDetour != nil:
-		t.env.Logger.Debug("using UDP detour for peer traffic")
-	case err == nil:
-		t.port = sockets.port()
-		t.env.Logger.Debug("listening for peer traffic on UDP port ", t.port, " (IPv4=", sockets[0] != nil, ", IPv6=", sockets[1] != nil, ")")
-	case t.env.UDPDetour != nil:
+	case err != nil && t.env.UDPDetour != nil:
 		t.env.Logger.Debug(E.Cause(err, "open UDP detour for peer traffic"))
 		t.rebindAfter(ctx, detourRetryInterval)
-	default:
+	case err != nil:
 		cancel()
 		if t.relay != nil {
 			t.relay.suspend()
 		}
 		return E.Cause(err, "listen for peer traffic")
+	case t.env.UDPDetour != nil:
+		t.env.Logger.Debug("using UDP detour for peer traffic")
+	default:
+		t.port = sockets.port()
+		t.env.Logger.Debug("listening for peer traffic on UDP port ", t.port, " (IPv4=", sockets[0] != nil, ", IPv6=", sockets[1] != nil, ")")
 	}
-	local.endpoints = sockets.endpoints(local.addresses)
+	local.endpoints = sockets.endpoints(local.interfaces)
 	active := &binding{
 		ctx:     ctx,
 		cancel:  cancel,
@@ -74,9 +74,7 @@ func (t *Transport) rebindAfter(ctx context.Context, delay time.Duration) {
 			return
 		case <-time.After(delay):
 		}
-		if err := rebind(ctx); err != nil {
-			t.env.Logger.Warn(E.Cause(err, "rebind peer sockets"))
-		}
+		rebind(ctx)
 	}()
 }
 

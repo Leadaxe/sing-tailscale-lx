@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"encoding/binary"
 	"net/netip"
 
 	"github.com/sagernet/sing-tailscale/internal/peer"
@@ -49,24 +50,8 @@ func parsePacket(data []byte) (packet, bool) {
 		p.network = ip
 		p.protocol = ip.NextHeader()
 		p.transport = ip.Payload()
-		for p.protocol == uint8(header.IPv6HopByHopOptionsExtHdrIdentifier) || p.protocol == uint8(header.IPv6DestinationOptionsExtHdrIdentifier) {
-			if len(p.transport) < 2 {
-				return packet{}, false
-			}
-			size := (int(p.transport[1]) + 1) * 8
-			if size > len(p.transport) {
-				return packet{}, false
-			}
-			p.protocol, p.transport = p.transport[0], p.transport[size:]
-		}
-		if p.protocol == header.IPv6FragmentHeader {
-			fragment := header.IPv6Fragment(p.transport)
-			if !fragment.IsValid() {
-				return packet{}, false
-			}
-			p.protocol, p.transport = fragment.NextHeader(), fragment.Payload()
-			p.more, p.continuation = fragment.More(), fragment.FragmentOffset() != 0
-			p.fragmentID = fragment.ID()
+		if !p.skipExtensionHeaders() {
+			return packet{}, false
 		}
 	default:
 		return packet{}, false
@@ -97,6 +82,96 @@ func parsePacket(data []byte) (packet, bool) {
 		}
 	}
 	return p, true
+}
+
+func (p *packet) skipExtensionHeaders() bool {
+	for p.protocol == uint8(header.IPv6HopByHopOptionsExtHdrIdentifier) || p.protocol == uint8(header.IPv6DestinationOptionsExtHdrIdentifier) {
+		if len(p.transport) < 2 {
+			return false
+		}
+		size := (int(p.transport[1]) + 1) * 8
+		if size > len(p.transport) {
+			return false
+		}
+		p.protocol, p.transport = p.transport[0], p.transport[size:]
+	}
+	if p.protocol == header.IPv6FragmentHeader {
+		fragment := header.IPv6Fragment(p.transport)
+		if !fragment.IsValid() {
+			return false
+		}
+		p.protocol, p.transport = fragment.NextHeader(), fragment.Payload()
+		p.more, p.continuation = fragment.More(), fragment.FragmentOffset() != 0
+		p.fragmentID = fragment.ID()
+	}
+	return true
+}
+
+func (p *packet) embeddedPacket() (packet, bool) {
+	var original packet
+	data := p.transport[header.ICMPv4MinimumSize:]
+	switch header.IPVersion(data) {
+	case header.IPv4Version:
+		ip := header.IPv4(data)
+		if len(ip) < header.IPv4MinimumSize || ip.HeaderLength() < header.IPv4MinimumSize || int(ip.HeaderLength()) > len(ip) {
+			return packet{}, false
+		}
+		original.network = ip
+		original.protocol = ip.Protocol()
+		original.transport = ip[ip.HeaderLength():]
+		original.continuation = ip.FragmentOffset() != 0
+	case header.IPv6Version:
+		ip := header.IPv6(data)
+		if len(ip) < header.IPv6MinimumSize {
+			return packet{}, false
+		}
+		original.network = ip
+		original.protocol = ip.NextHeader()
+		original.transport = ip[header.IPv6MinimumSize:]
+		if !original.skipExtensionHeaders() {
+			return packet{}, false
+		}
+	default:
+		return packet{}, false
+	}
+	if original.continuation || original.protocol != tcp && original.protocol != udp || len(original.transport) < header.ICMPv4MinimumErrorPayloadSize {
+		return packet{}, false
+	}
+	original.source = netip.AddrPortFrom(original.network.SourceAddr(), binary.BigEndian.Uint16(original.transport))
+	original.destination = netip.AddrPortFrom(original.network.DestinationAddr(), binary.BigEndian.Uint16(original.transport[2:]))
+	return original, true
+}
+
+func (p *packet) fragment() fragment {
+	return fragment{
+		source:      p.source.Addr(),
+		destination: p.destination.Addr(),
+		protocol:    p.protocol,
+		id:          p.fragmentID,
+	}
+}
+
+func (p *packet) isICMPError() bool {
+	switch p.protocol {
+	case icmp4:
+		switch header.ICMPv4(p.transport).Type() {
+		case header.ICMPv4DstUnreachable, header.ICMPv4TimeExceeded, header.ICMPv4ParamProblem:
+			return true
+		}
+	case icmp6:
+		return header.ICMPv6(p.transport).Type().IsErrorType()
+	}
+	return false
+}
+
+func (p *packet) isEchoRequest() bool {
+	return p.protocol == icmp4 && header.ICMPv4(p.transport).Type() == header.ICMPv4Echo ||
+		p.protocol == icmp6 && header.ICMPv6(p.transport).Type() == header.ICMPv6EchoRequest
+}
+
+func (p *packet) isEchoReply() bool {
+	return p.protocol == icmp4 && header.ICMPv4(p.transport).Type() == header.ICMPv4EchoReply ||
+		p.protocol == icmp6 && header.ICMPv6(p.transport).Type() == header.ICMPv6EchoReply
 }
 
 func (p *packet) rewriteAddress(source bool, address netip.Addr) {

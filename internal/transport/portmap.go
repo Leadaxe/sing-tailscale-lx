@@ -2,55 +2,37 @@ package transport
 
 import (
 	"context"
-	"net/netip"
-	"sync"
 
-	defaultGateway "github.com/sagernet/sing-tailscale/internal/gateway"
-	"github.com/sagernet/sing-tailscale/internal/portmap"
-	"github.com/sagernet/sing/common/bufio"
+	"github.com/sagernet/sing/common/control"
+	E "github.com/sagernet/sing/common/exceptions"
+	"github.com/sagernet/sing/common/portmap"
 )
 
-func (env Environment) mappingConfig(sockets sockets) portmap.Config {
-	port := sockets[0].LocalPort()
-	if port == 0 {
-		env.Logger.Debug("skipping port mapping: no IPv4 listener")
-		return portmap.Config{}
+type mappingConfig struct {
+	portmap.Route
+	DisableUPnP bool
+}
+
+func (env Environment) mappingConfig(active *binding) (mappingConfig, error) {
+	socket := active.sockets[0]
+	if env.UDPDetour != nil || socket == nil || env.GatewayAddresses == nil {
+		return mappingConfig{}, E.New("no IPv4 listener")
 	}
-	var gateway netip.Addr
-	if env.DefaultGateway != nil {
-		gateway = env.DefaultGateway()
-	} else {
-		gateway = defaultGateway.Default()
+	var preferred *control.Interface
+	if env.PeerInterfaceMonitor != nil {
+		preferred = env.PeerInterfaceMonitor.DefaultInterface()
 	}
-	if !gateway.Is4() {
-		env.Logger.Debug("skipping port mapping: no default IPv4 gateway")
-		return portmap.Config{}
-	}
-	iface, err := env.InterfaceFinder.ByAddr(gateway)
-	if err != nil {
-		env.Logger.Debug("find interface for gateway ", gateway, ": ", err)
-		return portmap.Config{}
-	}
-	for _, prefix := range iface.Addresses {
-		if prefix.Contains(gateway) {
-			return portmap.Config{
-				Local:   netip.AddrPortFrom(prefix.Addr(), port),
-				Gateway: gateway,
-			}
-		}
-	}
-	env.Logger.Debug("skipping port mapping: no local subnet for gateway ", gateway)
-	return portmap.Config{}
+	route, err := portmap.SelectGateway(active.ctx, socket.LocalInterfaces(active.local.interfaces), preferred, socket.LocalPort(), env.GatewayAddresses)
+	return mappingConfig{Route: route}, err
 }
 
 type portMapper struct {
-	config  portmap.Config
-	updates chan portmap.Mapping
-	cancel  context.CancelFunc
-	wait    sync.WaitGroup
+	config  mappingConfig
+	client  *portmap.Client
+	updates <-chan struct{}
 }
 
-func (m *portMapper) update(ctx context.Context, env Environment, config portmap.Config) {
+func (m *portMapper) update(ctx context.Context, env Environment, config mappingConfig) {
 	if m.config == config {
 		return
 	}
@@ -58,22 +40,28 @@ func (m *portMapper) update(ctx context.Context, env Environment, config portmap
 	if !config.Local.IsValid() {
 		return
 	}
-	socket, err := env.ListenPacket(ctx, "udp4", netip.AddrPortFrom(config.Local.Addr(), 0))
+	client := portmap.NewClient(portmap.Options{
+		Context:     ctx,
+		Logger:      env.Logger,
+		Local:       config.Local,
+		Gateway:     config.Gateway,
+		Dialer:      env.BindDialer(config.InterfaceName, config.InterfaceIndex, config.Local.Addr()),
+		Description: "sing-box",
+		DisableUPnP: config.DisableUPnP,
+	})
+	err := client.Start()
 	if err != nil {
-		env.Logger.Debug("open port mapper: ", err)
+		env.Logger.Debug("start port mapper: ", err)
 		return
 	}
 	m.config = config
-	ctx, m.cancel = context.WithCancel(ctx)
-	m.updates = make(chan portmap.Mapping, 1)
-	env.Logger.Debug("requesting UDP port mapping for ", config.Local, " via ", config.Gateway, " (UPnP allowed=", !config.DisableUPnP, ")")
-	m.wait.Go(func() { portmap.Run(ctx, config, bufio.NewPacketConn(socket), env.DirectDialer, env.Logger, m.updates) })
+	m.client = client
+	m.updates = client.Changes()
 }
 
 func (m *portMapper) close() {
-	if m.cancel != nil {
-		m.cancel()
-		m.wait.Wait()
+	if m.client != nil {
+		m.client.Close()
 		*m = portMapper{}
 	}
 }

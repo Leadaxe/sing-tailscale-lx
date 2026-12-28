@@ -32,7 +32,7 @@ func (p PingResult) PeerRelay() string {
 }
 
 func (c *Client) Ping(ctx context.Context, address netip.Addr) (PingResult, error) {
-	current := c.current.Load()
+	current := c.state()
 	snapshot := current.snapshot
 	if current.session == nil {
 		return PingResult{}, ErrNotReady
@@ -56,7 +56,7 @@ func (current *publication) ping(ctx context.Context, nodeKey key.NodePublic) (P
 }
 
 func (c *Client) controlPing(ctx context.Context, kind string, address netip.Addr) (*controlclient.PingResponse, error) {
-	current := c.current.Load()
+	current := c.state()
 	snapshot := current.snapshot
 	if current.session == nil {
 		return nil, ErrNotReady

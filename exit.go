@@ -2,31 +2,19 @@ package tailscale
 
 import (
 	"context"
-	"io"
 	"net"
 	"net/netip"
 	"slices"
 
-	"github.com/sagernet/sing-tailscale/control"
 	"github.com/sagernet/sing-tailscale/internal/engine"
-	"github.com/sagernet/sing/common/buf"
+	"github.com/sagernet/sing-tailscale/key"
 	"github.com/sagernet/sing/common/bufio"
 	E "github.com/sagernet/sing/common/exceptions"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
 
-type ExitNodeStack interface {
-	N.Dialer
-	io.Closer
-	WriteInboundBuffers([]*buf.Buffer) error
-	UpdateAddresses([]netip.Prefix) error
-}
-
-type exitStack struct {
-	ExitNodeStack
-	link engine.ExitLink
-}
+type ExitNodeStack = engine.ExitStack
 
 type exitNodeDialer struct {
 	client   *Client
@@ -35,7 +23,7 @@ type exitNodeDialer struct {
 }
 
 func (c *Client) NewExitNodeDialer(name string) N.Dialer {
-	return &exitNodeDialer{client: c, name: name}
+	return &activeDialer{client: c, dialer: &exitNodeDialer{client: c, name: name}}
 }
 
 func (d *exitNodeDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
@@ -111,59 +99,32 @@ func (d *exitNodeDialer) resolve(n *node, destination netip.Addr) (N.Dialer, err
 	}) {
 		return nil, E.New("exit node ", d.name, " has no default route for ", destination)
 	}
-	if peer == n.view.ExitNode {
-		return n.runtime.PeerDialer, nil
-	}
-	return n.exitStackFor(peer)
-}
-
-func (n *node) exitStackFor(peer *control.Node) (ExitNodeStack, error) {
-	if stack := n.exitStacks[peer.StableID]; stack != nil {
-		return stack, nil
-	}
-	if n.runtime.NewExitNodeStack == nil {
-		return nil, E.New("missing exit node stack factory")
-	}
-	stack := new(exitStack)
-	device, err := n.runtime.NewExitNodeStack(n.device.Addresses, stack.link.WriteBuffers)
-	if err != nil {
-		return nil, E.Cause(err, "create stack for exit node ", peer.StableID)
-	}
-	stack.ExitNodeStack = device
-	err = stack.link.Attach(n.session, peer.Key, device.WriteInboundBuffers)
-	if err != nil {
-		device.Close()
-		return nil, err
-	}
-	if n.exitStacks == nil {
-		n.exitStacks = make(map[string]*exitStack)
-	}
-	n.exitStacks[peer.StableID] = stack
-	return stack, nil
+	return n.exitStacks.Open(n.session, peer.StableID, peer.Key)
 }
 
 func (n *node) pruneExitStacks(view *networkView) {
-	for id, stack := range n.exitStacks {
-		peer := view.peersByID[id]
-		if peer == nil && view.Network != nil {
-			for _, candidate := range view.Network.Peers {
-				if candidate.Expired && candidate.StableID == id {
-					peer = candidate
-					break
-				}
+	err := n.exitStacks.Retain(func(id string) bool {
+		if view.Network == nil {
+			return false
+		}
+		for _, peer := range view.Network.Peers {
+			if peer.StableID == id {
+				return peer.ExitNodeOption() && !peer.UnsignedPeerAPIOnly
 			}
 		}
-		if peer != nil && peer != view.ExitNode && peer.ExitNodeOption() && !peer.UnsignedPeerAPIOnly {
-			previous := n.view.peersByID[id]
-			if peer.Expired || previous != nil && peer.Key != previous.Key {
-				stack.link.Detach()
-			}
-			continue
-		}
-		delete(n.exitStacks, id)
-		stack.link.Detach()
-		if err := stack.Close(); err != nil {
-			n.runtime.Logger.Warn(E.Cause(err, "close stack for exit node ", id))
-		}
+		return false
+	})
+	if err != nil {
+		n.runtime.Logger.Warn(err)
 	}
+}
+
+func (n *node) bindExitStacks(view *networkView) {
+	n.exitStacks.Bind(n.session, func(id string) key.NodePublic {
+		peer := view.peersByID[id]
+		if peer == nil {
+			return key.NodePublic{}
+		}
+		return peer.Key
+	})
 }

@@ -3,17 +3,20 @@ package transport
 import (
 	"context"
 	"crypto/tls"
-	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 
 	"github.com/sagernet/sing-tailscale/derp"
 	"github.com/sagernet/sing-tailscale/internal/peer"
 	"github.com/sagernet/sing-tailscale/key"
+	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing-wireguard"
 	"github.com/sagernet/sing-wireguard/udp"
+	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/control"
+	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/logger"
 	N "github.com/sagernet/sing/common/network"
 )
@@ -24,16 +27,50 @@ const (
 )
 
 type Environment struct {
-	Logger          logger.ContextLogger
-	DERPDialer      N.Dialer
-	DirectDialer    N.Dialer
-	Lookup          func(context.Context, string) ([]netip.Addr, error)
-	TLSConfig       *tls.Config
-	ListenPacket    func(context.Context, string, netip.AddrPort) (net.PacketConn, error)
-	UDPListener     udp.Listener
-	UDPDetour       N.Dialer
-	InterfaceFinder control.InterfaceFinder
-	DefaultGateway  func() netip.Addr
+	Logger               logger.ContextLogger
+	DERPDialer           N.Dialer
+	DirectDialer         N.Dialer
+	Lookup               func(context.Context, string) ([]netip.Addr, error)
+	TLSConfig            *tls.Config
+	InterfaceFinder      control.InterfaceFinder
+	UDPListener          udp.Listener
+	UDPDetour            N.Dialer
+	PeerInterfaceFinder  control.InterfaceFinder
+	PeerInterfaceMonitor tun.DefaultInterfaceMonitor
+	BindInterface        string
+	GatewayAddresses     func(context.Context, int) ([]netip.Addr, error)
+	BindDialer           func(interfaceName string, interfaceIndex int, local netip.Addr) N.Dialer
+}
+
+func (env Environment) WatchInterfaces(onChange func()) func() {
+	monitor := env.PeerInterfaceMonitor
+	if env.BindInterface != "" {
+		monitor = nil
+	}
+	if env.PeerInterfaceFinder == nil || env.PeerInterfaceFinder == env.InterfaceFinder {
+		return watchInterfaces(env.InterfaceFinder, monitor, onChange)
+	}
+	unwatchHost := watchInterfaces(env.InterfaceFinder, nil, onChange)
+	unwatchPeer := watchInterfaces(env.PeerInterfaceFinder, monitor, onChange)
+	return func() {
+		unwatchPeer()
+		unwatchHost()
+	}
+}
+
+func watchInterfaces(finder control.InterfaceFinder, monitor tun.DefaultInterfaceMonitor, onChange func()) func() {
+	if monitor != nil {
+		element := monitor.RegisterCallback(func(*control.Interface, int) { onChange() })
+		return func() { monitor.UnregisterCallback(element) }
+	}
+	var previous common.TypedValue[[]control.Interface]
+	previous.Store(finder.Interfaces())
+	element := finder.RegisterInterfaceUpdateCallback(func(interfaces []control.Interface) {
+		if !slices.EqualFunc(previous.Swap(interfaces), interfaces, control.Interface.Equals) {
+			onChange()
+		}
+	})
+	return func() { finder.UnregisterInterfaceUpdateCallback(element) }
 }
 
 type Options struct {
@@ -72,7 +109,7 @@ type Transport struct {
 	wait        sync.WaitGroup
 	active      atomic.Pointer[binding]
 	receive     func([]wireguard.Datagram)
-	rebind      func(context.Context) error
+	rebind      func(context.Context)
 	derp        *derp.Client
 	onDERP      func(int, key.NodePublic, []byte) bool
 	privateKey  key.DiscoPrivate
@@ -126,7 +163,12 @@ func New(options Options) *Transport {
 func (t *Transport) Resume(receive func([]wireguard.Datagram), rebind func(context.Context) error) error {
 	ctx, cancel := context.WithCancel(t.ctx)
 	t.cancel = cancel
-	t.receive, t.rebind = receive, rebind
+	t.receive = receive
+	t.rebind = func(ctx context.Context) {
+		if err := rebind(ctx); err != nil {
+			t.env.Logger.Warn(E.Cause(err, "rebind peer sockets"))
+		}
+	}
 	t.derp.Resume()
 	if err := t.Rebind(); err != nil {
 		t.Suspend()

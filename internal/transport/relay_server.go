@@ -66,7 +66,7 @@ func newRelayServer(port uint16, static []netip.AddrPort) *relayServer {
 
 func (r *relayServer) resume(ctx context.Context, transport *Transport, maxPacketSize int) error {
 	env := transport.env
-	sockets, err := env.listenPair(ctx, r.listenPort, r.port, maxPacketSize, 0)
+	sockets, err := transport.listenSockets(ctx, r.listenPort, r.port, maxPacketSize, 0)
 	if err != nil {
 		return err
 	}

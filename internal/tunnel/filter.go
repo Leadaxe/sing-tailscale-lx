@@ -13,7 +13,12 @@ import (
 
 type packetFilter struct {
 	udp       *cache.LruCache[udpFlow, key.NodePublic]
-	fragments *cache.LruCache[fragment, key.NodePublic]
+	fragments *cache.LruCache[fragment, fragmentOwner]
+}
+
+type fragmentOwner struct {
+	peer  key.NodePublic
+	stack bool
 }
 
 type udpFlow struct {
@@ -36,8 +41,8 @@ func newPacketFilter() packetFilter {
 			cache.WithUpdateAgeOnGet[udpFlow, key.NodePublic](),
 		),
 		fragments: cache.New(
-			cache.WithSize[fragment, key.NodePublic](4096),
-			cache.WithAge[fragment, key.NodePublic](30),
+			cache.WithSize[fragment, fragmentOwner](4096),
+			cache.WithAge[fragment, fragmentOwner](30),
 		),
 	}
 }
@@ -57,10 +62,9 @@ func (t *Tunnel) accept(peer *peerView, p *packet) bool {
 		}
 		return false
 	}
-	fragmentKey := fragment{source, target, p.protocol, p.fragmentID}
 	if p.continuation {
-		owner, found := t.filter.fragments.Load(fragmentKey)
-		return found && peer.Key == owner
+		owner, found := t.filter.fragments.Load(p.fragment())
+		return found && owner == fragmentOwner{peer: peer.Key}
 	}
 	if !t.allowFlow(peer, p, local) {
 		if p.protocol == tcp && isSyn(p.transport) && local {
@@ -69,7 +73,35 @@ func (t *Tunnel) accept(peer *peerView, p *packet) bool {
 		return false
 	}
 	if p.more {
-		t.filter.fragments.Store(fragmentKey, peer.Key)
+		t.filter.fragments.Store(p.fragment(), fragmentOwner{peer: peer.Key})
+	}
+	return true
+}
+
+func (f *packetFilter) ownedByStack(stack Stack, peer key.NodePublic, p *packet) bool {
+	owner := fragmentOwner{peer: peer, stack: true}
+	if p.continuation {
+		recorded, found := f.fragments.Load(p.fragment())
+		return found && recorded == owner
+	}
+	protocol, local, remote := p.protocol, p.destination, p.source
+	if p.isICMPError() {
+		original, valid := p.embeddedPacket()
+		if !valid {
+			return false
+		}
+		protocol, local, remote = original.protocol, original.source, original.destination
+	}
+	if protocol == udp {
+		if routedPeer, found := f.udp.Load(udpFlow{remote, local}); found && routedPeer == peer {
+			return false
+		}
+	}
+	if !stack.HasEndpoint(protocol, local, remote) {
+		return false
+	}
+	if p.more {
+		f.fragments.Store(p.fragment(), owner)
 	}
 	return true
 }
@@ -90,25 +122,14 @@ func (t *Tunnel) allowFlow(peer *peerView, p *packet, local bool) bool {
 		if owner, found := t.filter.udp.Load(udpFlow{p.source, p.destination}); found && owner == peer.Key {
 			return true
 		}
-	case icmp4:
-		switch header.ICMPv4(p.transport).Type() {
-		case header.ICMPv4EchoReply:
-			return !local || !t.pings.handleEchoReply(p)
-		case header.ICMPv4DstUnreachable, header.ICMPv4TimeExceeded, header.ICMPv4ParamProblem:
-			return true
-		case header.ICMPv4Echo:
-		default:
-			return false
-		}
-	case icmp6:
-		kind := header.ICMPv6(p.transport).Type()
-		if kind == header.ICMPv6EchoReply {
-			return !local || !t.pings.handleEchoReply(p)
-		}
-		if kind.IsErrorType() {
+	case icmp4, icmp6:
+		if p.isICMPError() {
 			return true
 		}
-		if kind != header.ICMPv6EchoRequest {
+		if p.isEchoReply() {
+			return !local || !t.pings.handleEchoReply(p)
+		}
+		if !p.isEchoRequest() {
 			return false
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-tailscale/key"
+	E "github.com/sagernet/sing/common/exceptions"
 	F "github.com/sagernet/sing/common/format"
 )
 
@@ -23,7 +24,7 @@ type PeerPath struct {
 
 // PeerPath reads the current choice of the transport; it sends nothing.
 func (c *Client) PeerPath(publicKey key.NodePublic) PeerPath {
-	current := c.current.Load()
+	current := c.state()
 	if current.session == nil {
 		return PeerPath{}
 	}
@@ -66,8 +67,21 @@ func (s *Snapshot) Warnings() []string {
 // login. A rejected key falls back to the interactive one, as at start.
 func (c *Client) Login(ctx context.Context, authKey string) error {
 	return c.change(ctx, func(n *node) error {
+		if n.logout != nil {
+			return E.New("logout in progress")
+		}
 		n.control.SetAuthKey(authKey)
-		n.login(authKey == "")
+		if authKey == "" {
+			n.login()
+			return nil
+		}
+		// n.login with the key in place of the interactive login
+		n.pending, n.retry = nil, nil
+		n.authURL = ""
+		if n.state != StateRunning || n.session == nil {
+			n.transition(StateStarting, nil)
+		}
+		n.control.Login(false)
 		return nil
 	})
 }

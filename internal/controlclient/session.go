@@ -88,7 +88,6 @@ func NewSession(ctx context.Context, options SessionOptions) (*Session, error) {
 	}
 	return &Session{
 		Client:  client,
-		ctx:     ctx,
 		profile: profile,
 		authKey: options.AuthKey,
 		host:    options.Hostinfo,
@@ -110,13 +109,15 @@ func sendEvent(ctx context.Context, events chan<- Event, event Event) bool {
 	}
 }
 
-func (s *Session) Suspend(keepLogin bool) {
-	if keepLogin {
-		s.maps.stop()
-	} else {
-		s.stopWorkers()
-		s.Client.closeIdleConnections()
-	}
+func (s *Session) Resume(ctx context.Context) {
+	s.ctx = ctx
+	s.Login(false)
+}
+
+func (s *Session) Suspend() {
+	s.stopWorkers()
+	s.Client.closeIdleConnections()
+	s.ctx = nil
 }
 
 func (s *Session) stopWorkers() {
@@ -126,7 +127,7 @@ func (s *Session) stopWorkers() {
 
 func (s *Session) Close() error {
 	s.stopWorkers()
-	if s.Client.options.Ephemeral {
+	if s.ctx != nil && s.Client.options.Ephemeral {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 3*time.Second)
 		defer cancel()
 		if err := s.expire(ctx); err != nil {
@@ -209,8 +210,10 @@ func (s *Session) Streaming() bool {
 	return s.streaming.Load()
 }
 
-func (s *Session) Watch() {
-	s.maps.start(s.ctx, s.subscribe)
+func (s *Session) Watch(previous *control.NetworkMap) {
+	s.maps.start(s.ctx, func(ctx context.Context) {
+		s.subscribe(ctx, previous)
+	})
 }
 
 func (s *Session) SetNetworkInfo(info control.NetInfo, endpoints []netip.AddrPort, endpointTypes []int) {

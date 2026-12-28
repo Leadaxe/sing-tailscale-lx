@@ -1,6 +1,7 @@
 package tailscale
 
 import (
+	"context"
 	"maps"
 	"net/netip"
 	"slices"
@@ -44,7 +45,7 @@ func (n *node) watch(privateKey key.NodePrivate) error {
 		n.nodeKey = privateKey.Public()
 		n.session = session
 	}
-	n.control.Watch()
+	n.control.Watch(n.view.Network)
 	return nil
 }
 
@@ -70,24 +71,23 @@ func (n *node) localizeDERP(network *control.NetworkMap) {
 	network.DERPMap = n.localDERP
 }
 
+func (n *node) resume() {
+	ctx, cancel := context.WithCancel(n.ctx)
+	n.active = &activity{Context: ctx, cancel: cancel}
+	n.transition(StateStarting, nil)
+	n.control.Resume(n.active)
+}
+
 func (n *node) suspend() {
-	if n.state == StateStopped {
-		return
-	}
+	n.active.cancel()
 	n.pending, n.retry = nil, nil
 	if n.session != nil {
 		n.session.Suspend()
-		device := n.device
-		device.suspended = true
-		if err := n.configure(device); err != nil {
-			n.runtime.Logger.Error(E.Cause(err, "suspend interface"))
-		}
+		n.control.ClearNetworkInfo()
 	}
-	n.control.Suspend(n.manualLogin)
-	if n.manualLogin {
-		n.transition(StateStarting, nil)
-		return
-	}
+	n.waitLogout()
+	n.active = nil
+	n.control.Suspend()
 	n.authURL = ""
 	n.transition(StateStopped, nil)
 }
@@ -113,16 +113,14 @@ func (n *node) configure(config InterfaceConfig) error {
 		config.Addresses = common.Filter(config.Addresses, hasIPv4)
 		config.Routes = common.Filter(config.Routes, hasIPv4)
 	}
-	if config.suspended {
-		config.Routes = nil
-	} else if n.options.SystemInterface {
+	if n.options.SystemInterface {
 		for _, address := range []netip.Addr{MagicDNS4, MagicDNS6} {
 			if slices.ContainsFunc(config.Addresses, func(prefix netip.Prefix) bool { return prefix.Addr().Is4() == address.Is4() }) {
 				config.Routes = append(slices.Clip(config.Routes), netip.PrefixFrom(address, address.BitLen()))
 			}
 		}
 	}
-	if n.device.suspended == config.suspended && slices.Equal(n.device.Addresses, config.Addresses) &&
+	if slices.Equal(n.device.Addresses, config.Addresses) &&
 		slices.Equal(n.device.Routes, config.Routes) {
 		return nil
 	}
@@ -131,23 +129,21 @@ func (n *node) configure(config InterfaceConfig) error {
 		return err
 	}
 	if !slices.Equal(n.device.Addresses, config.Addresses) {
-		for id, stack := range n.exitStacks {
-			if err := stack.UpdateAddresses(config.Addresses); err != nil {
-				return E.Cause(err, "update addresses for exit node ", id)
-			}
+		err = n.exitStacks.UpdateAddresses(config.Addresses)
+		if err != nil {
+			return err
 		}
 	}
 	n.device = config
-	var services []control.Service
-	if !config.suspended {
-		services = control.PeerAPIServices(config.Addresses, n.peerAPIPort, n.runtime.ExchangePeerDNS != nil)
+	n.services = nil
+	if len(config.Addresses) != 0 {
+		n.services = control.PeerAPIServices(config.Addresses, n.peerAPIPort, n.runtime.ExchangePeerDNS != nil)
 	}
-	n.services = services
 	return nil
 }
 
 func (n *node) rebind() error {
-	rebindErr := n.session.Rebind(n.ctx)
+	rebindErr := n.session.Rebind(n.active)
 	if !n.updateLocalRoutes() {
 		return rebindErr
 	}
@@ -160,7 +156,7 @@ func (n *node) rebind() error {
 }
 
 func (n *node) updateLocalRoutes() bool {
-	prefixes := transport.LocalPrefixes(n.runtime.InterfaceFinder)
+	prefixes := transport.LocalPrefixes(n.runtime.InterfaceFinder.Interfaces())
 	if slices.Equal(prefixes, n.local) {
 		return false
 	}

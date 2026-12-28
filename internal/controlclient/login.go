@@ -92,20 +92,24 @@ func (s *Session) expire(ctx context.Context) error {
 	return err
 }
 
-func (s *Session) Logout(ctx context.Context) (bool, error) {
+func (s *Session) StartLogout(ctx context.Context) <-chan error {
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	stop := context.AfterFunc(s.ctx, cancel)
-	defer stop()
-	if err := s.expire(ctx); err != nil {
-		return false, err
-	}
+	result := make(chan error, 1)
+	go func() {
+		defer cancel()
+		defer stop()
+		result <- s.expire(ctx)
+	}()
+	return result
+}
+
+func (s *Session) FinishLogout() error {
 	s.stopWorkers()
 	s.registered = nil
-	err := s.profile.Logout()
-	s.Login(true)
-	if err != nil {
-		return true, E.Cause(err, "clear node identity")
+	s.authKey = ""
+	if err := s.profile.Logout(); err != nil {
+		return E.Cause(err, "clear node identity")
 	}
-	return true, nil
+	return nil
 }

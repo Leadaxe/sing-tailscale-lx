@@ -14,7 +14,6 @@ import (
 type InterfaceConfig struct {
 	Addresses []netip.Prefix
 	Routes    []netip.Prefix
-	suspended bool
 }
 
 func (s *networkView) selectRoutes(acceptRoutes bool) {

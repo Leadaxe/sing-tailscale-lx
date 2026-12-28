@@ -38,15 +38,24 @@ func (c *Client) ServeMagicDNSPacket(conn N.PacketConn) {
 }
 
 func (c *Client) DialMagicDNS(network string) (net.Conn, error) {
-	clientConn, serverConn := net.Pipe()
+	active, err := c.activity()
+	if err != nil {
+		return nil, err
+	}
+	var serve func(net.Conn)
 	switch N.NetworkName(network) {
 	case N.NetworkTCP:
-		go c.magicDNS.serveStream(serverConn)
+		serve = c.magicDNS.serveStream
 	case N.NetworkUDP:
-		go c.magicDNS.serveDatagram(serverConn)
+		serve = c.magicDNS.serveDatagram
 	default:
 		return nil, E.Extend(N.ErrUnknownNetwork, network)
 	}
+	clientConn, serverConn := net.Pipe()
+	go func() {
+		defer context.AfterFunc(active, func() { serverConn.Close() })()
+		serve(serverConn)
+	}()
 	return clientConn, nil
 }
 
