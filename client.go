@@ -74,7 +74,6 @@ type StartOptions struct {
 	SSHHostKeys      []string
 	ExchangePeerDNS  func(ctx context.Context, source netip.AddrPort, query *dns.Msg) (*dns.Msg, error)
 	ExchangeMagicDNS func(ctx context.Context, query *dns.Msg) (*dns.Msg, error)
-	OnBrowseURL      func(url string)
 	Configure        func(InterfaceConfig) error
 	WriteInbound     func([]*buf.Buffer) error
 	NewOutboundQueue func(func([]*buf.Buffer)) *tun.OutboundQueue
@@ -183,12 +182,11 @@ func (c *Client) Start(ctx context.Context, options StartOptions) error {
 			PeerRelay:       c.options.RelayServerPort != nil,
 			SSHHostKeys:     options.SSHHostKeys,
 		},
-		Logger:      options.Logger,
-		Dialer:      options.ControlDialer,
-		TLSConfig:   options.TLSConfig,
-		OnBrowseURL: c.browseURL,
-		Ping:        c.controlPing,
-		C2N:         c.c2n,
+		Logger:    options.Logger,
+		Dialer:    options.ControlDialer,
+		TLSConfig: options.TLSConfig,
+		Ping:      c.controlPing,
+		C2N:       c.c2n,
 	})
 	if err != nil {
 		cancel()
@@ -225,12 +223,6 @@ func (c *Client) Start(ctx context.Context, options StartOptions) error {
 
 func (c *Client) ipnVersion() string {
 	return tailscaleVersion + "-0-(" + c.options.AppName + " " + c.options.Version + ")"
-}
-
-func (c *Client) browseURL(url string) {
-	if c.runtime.OnBrowseURL != nil && c.Snapshot().State != StateStopped {
-		c.runtime.OnBrowseURL(url)
-	}
 }
 
 func (c *Client) Close() error {

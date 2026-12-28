@@ -38,7 +38,6 @@ type SessionOptions struct {
 	Logger         logger.ContextLogger
 	Dialer         N.Dialer
 	TLSConfig      *tls.Config
-	OnBrowseURL    func(string)
 	C2N            *http.ServeMux
 	Ping           func(context.Context, string, netip.Addr) (*PingResponse, error)
 }

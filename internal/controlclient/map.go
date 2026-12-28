@@ -27,7 +27,6 @@ type mapResponse struct {
 	TKAInfo           *lockInfo
 	KeepAlive         bool
 	PingRequest       *pingRequest
-	PopBrowserURL     string
 	Node              *control.Node
 	DERPMap           *derp.Map
 	Peers             []*control.Node
