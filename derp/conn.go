@@ -152,7 +152,7 @@ func runSession(ctx context.Context, conn session, outgoing outbox, handle func(
 	return group.Run(ctx)
 }
 
-func reconnect(ctx context.Context, log logger.ContextLogger, name string, connect func() error) {
+func reconnect(ctx context.Context, log logger.ContextLogger, name string, wake <-chan struct{}, connect func() error) {
 	delay := time.Second
 	for ctx.Err() == nil {
 		start := time.Now()
@@ -167,8 +167,10 @@ func reconnect(ctx context.Context, log logger.ContextLogger, name string, conne
 		select {
 		case <-ctx.Done():
 			return
+		case <-wake:
+			delay = time.Second
 		case <-time.After(delay):
-			delay = min(30*time.Second, 2*delay)
+			delay = min(5*time.Second, 2*delay)
 		}
 	}
 }

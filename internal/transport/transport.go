@@ -102,7 +102,7 @@ type Transport struct {
 	ctx         context.Context
 	env         Environment
 	listenPort  uint16
-	port        uint16
+	ports       [2]uint16
 	mtu         int
 	headroom    int
 	cancel      context.CancelFunc

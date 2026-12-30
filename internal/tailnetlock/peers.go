@@ -4,7 +4,6 @@ import (
 	"slices"
 
 	"github.com/sagernet/sing-tailscale/key"
-	E "github.com/sagernet/sing/common/exceptions"
 )
 
 type SignedNode struct {
@@ -15,7 +14,7 @@ type SignedNode struct {
 func (a *Authority) VerifyNodes(self SignedNode, peers []SignedNode) (map[key.NodePublic]bool, error) {
 	state := a.active.Load()
 	if state == nil {
-		return nil, ErrUnverified
+		return nil, nil
 	}
 	type generation struct {
 		key   key.NodePublic
@@ -23,25 +22,17 @@ func (a *Authority) VerifyNodes(self SignedNode, peers []SignedNode) (map[key.No
 	}
 	rejected := make(map[key.NodePublic]bool)
 	rotations := make(map[string][]generation)
-	verify := func(node SignedNode) error {
-		chain, err := state.trust.verifyNode(node.Key, node.Signature)
+	for _, peer := range peers {
+		chain, err := state.trust.verifyNode(peer.Key, peer.Signature)
 		if err != nil {
-			return err
+			rejected[peer.Key] = true
+			continue
 		}
 		for _, old := range chain.previous {
 			rejected[old] = true
 		}
 		if chain.owner != "" {
-			rotations[chain.owner] = append(rotations[chain.owner], generation{node.Key, len(chain.previous)})
-		}
-		return nil
-	}
-	if err := verify(self); err != nil {
-		return nil, E.Cause(err, "verify local node")
-	}
-	for _, peer := range peers {
-		if err := verify(peer); err != nil {
-			rejected[peer.Key] = true
+			rotations[chain.owner] = append(rotations[chain.owner], generation{peer.Key, len(chain.previous)})
 		}
 	}
 	for _, group := range rotations {
@@ -57,8 +48,6 @@ func (a *Authority) VerifyNodes(self SignedNode, peers []SignedNode) (map[key.No
 			rejected[g.key] = true
 		}
 	}
-	if rejected[self.Key] {
-		return nil, E.New("local node key is superseded")
-	}
-	return rejected, nil
+	_, err := state.trust.verifyNode(self.Key, self.Signature)
+	return rejected, err
 }

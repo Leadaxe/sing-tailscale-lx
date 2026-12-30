@@ -9,6 +9,7 @@ import (
 	"github.com/sagernet/sing-tailscale/internal/tailnetlock"
 	"github.com/sagernet/sing-tailscale/key"
 	E "github.com/sagernet/sing/common/exceptions"
+	"github.com/sagernet/sing/common/logger"
 )
 
 const DefaultServerURL = "https://controlplane.tailscale.com"
@@ -20,7 +21,7 @@ type Profile struct {
 	state      *state
 }
 
-func Open(ctx context.Context, directory, server string) (*Profile, *tailnetlock.Authority, error) {
+func Open(ctx context.Context, logger logger.Logger, directory, server string) (*Profile, *tailnetlock.Authority, error) {
 	p := new(Profile)
 	var profileID string
 	var privateKey key.NodePrivate
@@ -43,7 +44,7 @@ func Open(ctx context.Context, directory, server string) (*Profile, *tailnetlock
 		p.MachineKey = key.NewMachine()
 	}
 	p.nodeKey.Store(&privateKey)
-	authority, err := p.lock.Open(ctx, directory, profileID, p.saveDisallowed)
+	authority, err := p.lock.Open(ctx, logger, directory, profileID, p.saveDisallowed)
 	if err != nil {
 		return nil, nil, E.Cause(err, "open Tailnet Lock authority")
 	}

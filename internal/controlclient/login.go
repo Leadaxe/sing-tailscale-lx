@@ -26,8 +26,32 @@ func (s *Session) register(ctx context.Context, renew bool, authKey string) {
 	log := s.Client.options.Logger
 	log.DebugContext(ctx, "registering node with ", s.Client.server.Host)
 	var retry backoff
+	var rotated bool
 	for ctx.Err() == nil {
 		response, err := s.Client.Register(ctx, request)
+		if err == nil && len(response.NodeKeySignature) != 0 {
+			if !rotated {
+				rotated = true
+				if request.OldNodeKey.IsZero() && !s.profile.NodeKey().IsZero() && request.Followup == "" {
+					request.OldNodeKey = request.NodeKey
+					privateKey = key.NewNode()
+					request.NodeKey = privateKey.Public()
+				}
+				if !request.OldNodeKey.IsZero() {
+					log.TraceContext(ctx, "sign node key rotation with Tailnet Lock")
+					request.NodeKeySignature, err = s.Client.options.TailnetLock.Rotate(request.NodeKey, response.NodeKeySignature)
+					if err != nil {
+						log.WarnContext(ctx, E.Cause(err, "rotate node signature"))
+					}
+				}
+				continue
+			}
+			if response.AuthURL == "" {
+				err = E.New("node rotation signature rejected")
+				request.NodeKeySignature = nil
+				rotated = false
+			}
+		}
 		if err == nil && response.NodeKeyExpired && !request.OldNodeKey.IsZero() && request.Followup == "" {
 			err = E.New("new node key reported as expired")
 		}
@@ -57,12 +81,16 @@ func (s *Session) register(ctx context.Context, renew bool, authKey string) {
 			privateKey = key.NewNode()
 			request.NodeKey = privateKey.Public()
 			request.Followup = ""
+			request.NodeKeySignature = nil
+			rotated = false
 		case response.AuthURL != "":
 			if request.Followup != response.AuthURL && !sendEvent(ctx, s.events, LoginRequired{URL: response.AuthURL}) {
 				return
 			}
 			request.Followup = response.AuthURL
 			request.AuthKey = ""
+			request.NodeKeySignature = nil
+			rotated = false
 			retry = 0
 		default:
 			if response.MachineAuthorized {

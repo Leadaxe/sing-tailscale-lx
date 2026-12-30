@@ -39,16 +39,11 @@ type KeyExpired struct{}
 
 type AccessRevoked struct{}
 
-type LockFailed struct {
-	Err error
-}
-
 func (LoginRequired) controlEvent() {}
 func (Registered) controlEvent()    {}
 func (MapUpdated) controlEvent()    {}
 func (KeyExpired) controlEvent()    {}
 func (AccessRevoked) controlEvent() {}
-func (LockFailed) controlEvent()    {}
 
 type Session struct {
 	Client     *Client
@@ -73,7 +68,7 @@ func NewSession(ctx context.Context, options SessionOptions) (*Session, error) {
 	if options.Ephemeral {
 		options.StateDirectory = ""
 	}
-	profile, authority, err := identity.Open(ctx, options.StateDirectory, options.ServerURL)
+	profile, authority, err := identity.Open(ctx, options.Logger, options.StateDirectory, options.ServerURL)
 	if err != nil {
 		return nil, err
 	}
@@ -190,10 +185,10 @@ func (s *Session) Apply(event Event) {
 	case MapUpdated:
 		s.registered.MachineAuthorized = update.Network.Self.MachineAuthorized
 	case KeyExpired, AccessRevoked:
-		s.maps.stop()
-		s.registered = nil
 		_, expired := event.(KeyExpired)
 		if !expired {
+			s.maps.stop()
+			s.registered = nil
 			s.authKey = ""
 		}
 		if s.login.cancel == nil {

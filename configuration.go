@@ -10,7 +10,6 @@ import (
 	"github.com/sagernet/sing-tailscale/internal/policy"
 	"github.com/sagernet/sing-tailscale/internal/transport"
 	"github.com/sagernet/sing-tailscale/key"
-	E "github.com/sagernet/sing/common/exceptions"
 
 	"github.com/gaissmai/bart"
 )
@@ -64,17 +63,18 @@ func compile(network *control.NetworkMap, prefs preferences, previous *networkVi
 		view.ExitNode, view.exitProblem = view.findExit(prefs.exit)
 	}
 	peers := view.peersByIP
-	access, err := policy.New(network.PacketFilter, func(ip netip.Addr, capability string) bool {
+	access, filterErr := policy.New(network.PacketFilter, func(ip netip.Addr, capability string) bool {
 		node := peers[ip]
 		return node != nil && node.HasCap(capability)
 	})
-	if err != nil {
-		return nil, E.Cause(err, "compile packet filter")
+	if filterErr != nil {
+		view.filterProblem = filterErr.Error()
 	}
 	view.policy = access
 	view.advertisesExit = prefs.advertiseExit
 	view.selectRoutes(prefs.acceptRoutes)
 	if view.ExitNode != nil {
+		var err error
 		view.excluded, err = view.exitExclusions(prefs)
 		if err != nil {
 			return nil, err
@@ -127,7 +127,7 @@ func (s *networkView) findExit(name string) (*control.Node, string) {
 			for peer := range s.activePeers {
 				dnsName := strings.TrimSuffix(peer.Name, ".")
 				label, _, _ := strings.Cut(dnsName, ".")
-				if !strings.EqualFold(dnsName, name) && !strings.EqualFold(label, name) && !strings.EqualFold(peer.Hostinfo.Hostname, name) {
+				if !strings.EqualFold(dnsName, name) && !strings.EqualFold(label, name) {
 					continue
 				}
 				if match != nil {

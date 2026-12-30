@@ -67,11 +67,14 @@ func newRelayServer(port uint16, static []netip.AddrPort) *relayServer {
 func (r *relayServer) resume(ctx context.Context, transport *Transport, maxPacketSize int) error {
 	env := transport.env
 	sockets, err := transport.listenSockets(ctx, r.listenPort, r.port, maxPacketSize, 0)
+	r.sockets = sockets
 	if err != nil {
+		r.access.Lock()
+		r.addresses = nil
+		r.access.Unlock()
 		return err
 	}
 	r.port = sockets.port()
-	r.sockets = sockets
 	r.setAddresses(nil)
 	r.expire(time.Now())
 	for _, socket := range sockets {

@@ -48,7 +48,7 @@ func (s *Server) handleMesh(peer *serverConn, packet *buf.Buffer) {
 	case forwardPacket:
 		source := key.NodePublic(f.payload())
 		destination := key.NodePublic(f.payload()[keySize:])
-		if recipient := s.clients[destination]; recipient != nil {
+		if recipient := s.activeClient(destination); recipient != nil {
 			packet.Advance(headerSize + 2*keySize)
 			prependPacket(packet, recvPacket, source)
 			s.deliver(source, recipient, packet)
@@ -57,12 +57,12 @@ func (s *Server) handleMesh(peer *serverConn, packet *buf.Buffer) {
 	case watchConns:
 		s.watchers[peer] = struct{}{}
 		var snapshot []byte
-		for _, current := range s.clients {
-			snapshot = append(snapshot, current.present...)
+		for _, connections := range s.clients {
+			snapshot = append(snapshot, connections[len(connections)-1].present...)
 		}
 		peer.notify(snapshot)
 	case closePeer:
-		if target := s.clients[key.NodePublic(f.payload())]; target != nil {
+		for _, target := range s.clients[key.NodePublic(f.payload())] {
 			target.cancel()
 		}
 	}
@@ -79,7 +79,7 @@ func (s *Server) AddMesh(host string, dialContext func(ctx context.Context) (net
 		return net.ErrClosed
 	}
 	s.wait.Go(func() {
-		reconnect(s.ctx, s.options.Logger, host, func() error {
+		reconnect(s.ctx, s.options.Logger, host, nil, func() error {
 			ctx, cancel := context.WithTimeout(s.ctx, connectTimeout)
 			defer cancel()
 			raw, err := dialContext(ctx)

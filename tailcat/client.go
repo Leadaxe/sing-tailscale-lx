@@ -42,6 +42,7 @@ type Client struct {
 	keepSession func(context.Context) bool
 	access      sync.Mutex
 	session     *session
+	ready       <-chan struct{}
 	opening     *opening
 	wake        chan struct{}
 	active      int
@@ -170,10 +171,23 @@ func (c *Client) acquire(ctx context.Context) (*session, error) {
 			}
 		}
 		if s := c.session; s != nil {
+			ready := c.ready
 			c.active++
 			c.access.Unlock()
 			s.signal()
-			return s, nil
+			waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			var err error
+			select {
+			case <-ready:
+				return s, nil
+			case <-waitCtx.Done():
+				err = E.Cause(waitCtx.Err(), "register with Tailcat server")
+			case <-s.ctx.Done():
+				err = net.ErrClosed
+			}
+			c.release(false)
+			return nil, err
 		}
 		if pending := c.opening; pending != nil {
 			c.access.Unlock()
@@ -191,11 +205,10 @@ func (c *Client) acquire(ctx context.Context) (*session, error) {
 		c.opening = pending
 		c.access.Unlock()
 
-		s, err := c.connect(ctx)
+		s, ready, err := c.connect(ctx)
 		c.access.Lock()
 		if err == nil {
-			c.environment.Logger.Info("connected to Tailcat server")
-			c.session = s
+			c.session, c.ready = s, ready
 			if c.wake != nil {
 				s.setSuspended(true)
 			}
@@ -211,7 +224,7 @@ func (c *Client) acquire(ctx context.Context) (*session, error) {
 	}
 }
 
-func (c *Client) connect(ctx context.Context) (*session, error) {
+func (c *Client) connect(ctx context.Context) (*session, <-chan struct{}, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(c.ctx, cancel)
@@ -239,16 +252,9 @@ func (c *Client) connect(ctx context.Context) (*session, error) {
 		}}},
 	}, handler)
 	if err != nil {
-		return nil, E.Cause(err, "connect to Tailcat server")
+		return nil, nil, E.Cause(err, "connect to Tailcat server")
 	}
-	ctx, cancelWait := context.WithTimeout(ctx, 10*time.Second)
-	defer cancelWait()
-	select {
-	case <-handler.ready:
-		return s, nil
-	case <-ctx.Done():
-		return nil, E.Errors(E.Cause(ctx.Err(), "register with Tailcat server"), s.close())
-	}
+	return s, handler.ready, nil
 }
 
 func (c *Client) releaseFunc(ctx context.Context) func() {
@@ -319,6 +325,7 @@ func (r *clientRegistration) run(s *session) {
 			}
 			s.engine.Discover(r.server)
 			if !registered {
+				s.logger.Info("connected to Tailcat server")
 				close(r.ready)
 				registered = true
 			}

@@ -142,6 +142,9 @@ func (u update) weight(parent trust) (uint, error) {
 }
 
 func (u *update) apply(parent trust) (trust, error) {
+	if u.Kind < addKey || u.Kind > checkpoint {
+		return parent, nil
+	}
 	if (u.Key != nil) != (u.Kind == addKey) || (u.State != nil) != (u.Kind == checkpoint) ||
 		(u.KeyID != nil) != (u.Kind == removeKey || u.Kind == updateKey) ||
 		(u.Votes != nil || u.Meta != nil) != (u.Kind == updateKey) {
@@ -191,8 +194,6 @@ func (u *update) apply(parent trust) (trust, error) {
 		}
 		parent.keys[id] = key
 	case noOp:
-	default:
-		return trust{}, E.New("unsupported authority update: ", u.Kind)
 	}
 	return parent, nil
 }

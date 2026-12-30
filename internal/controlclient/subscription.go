@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-tailscale/control"
-	"github.com/sagernet/sing-tailscale/internal/tailnetlock"
 	"github.com/sagernet/sing-tailscale/key"
 	E "github.com/sagernet/sing/common/exceptions"
 )
@@ -21,7 +20,8 @@ type subscription struct {
 
 func (s *Session) subscribe(ctx context.Context, previous *control.NetworkMap) {
 	ctx, cancel := context.WithCancel(ctx)
-	sub := subscription{Session: s, nodeKey: s.profile.NodeKey().Public()}
+	privateKey := s.profile.NodeKey()
+	sub := subscription{Session: s, nodeKey: privateKey.Public()}
 	updates := make(chan Event)
 	var workers sync.WaitGroup
 	workers.Go(func() {
@@ -39,6 +39,7 @@ func (s *Session) subscribe(ctx context.Context, previous *control.NetworkMap) {
 	}()
 
 	var network *control.NetworkMap
+	var expired bool
 	var expiry <-chan time.Time
 	for {
 		select {
@@ -51,19 +52,21 @@ func (s *Session) subscribe(ctx context.Context, previous *control.NetworkMap) {
 			case AccessRevoked:
 				sendEvent(ctx, s.events, update)
 				return
-			case LockFailed:
-				network, expiry = nil, nil
-				if !sendEvent(ctx, s.events, update) {
-					return
-				}
-				continue
 			}
 		case <-expiry:
 		}
 		now := time.Now()
 		self := network.Self
 		if self.Expired || !self.KeyExpiry.IsZero() && !self.KeyExpiry.After(now) {
-			sendEvent(ctx, s.events, KeyExpired{})
+			expiry = nil
+			if !expired && !sendEvent(ctx, s.events, KeyExpired{}) {
+				return
+			}
+			expired = true
+			continue
+		}
+		if expired {
+			sendEvent(ctx, s.events, Registered{NodeKey: privateKey, MachineAuthorized: self.MachineAuthorized})
 			return
 		}
 		effective, next := expirePeers(network, now)
@@ -129,11 +132,7 @@ func (s *subscription) poll(ctx context.Context, updates chan<- Event) {
 			sendEvent(ctx, updates, AccessRevoked{})
 			return
 		}
-		if errors.Is(err, tailnetlock.ErrUnverified) {
-			if !sendEvent(ctx, updates, LockFailed{Err: err}) {
-				return
-			}
-		} else if !first {
+		if !first {
 			log.DebugContext(ctx, E.Cause(err, "control stream interrupted"))
 		} else if retry == 0 {
 			log.WarnContext(ctx, E.Cause(err, "receive network map"))
