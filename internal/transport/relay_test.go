@@ -85,7 +85,7 @@ func TestPeerRelay(t *testing.T) {
 			opt.RelayServerStaticEndpoints = []netip.AddrPort{relayAddress}
 		}
 		paths := transport.New(opt)
-		n := &relayNode{Transport: paths, config: peer.Config{Key: opt.PrivateKey.Public(), DiscoKey: opt.DiscoKey.Public(), HomeDERP: 1}, packets: make(chan []byte, 1)}
+		n := &relayNode{Transport: paths, config: peer.Config{Key: opt.PrivateKey.Public(), DiscoKey: opt.DiscoKey.Public(), HomeDERP: 1, RelayCapable: true}, packets: make(chan []byte, 1)}
 		err := n.Resume(func(packets []wireguard.Datagram) {
 			for _, packet := range packets {
 				select {

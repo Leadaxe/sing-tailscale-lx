@@ -69,6 +69,10 @@ func (n *Node) SupportsDiscoKeyAdvertisement() bool {
 	return n.Cap >= 144
 }
 
+func (n *Node) SupportsPeerRelay() bool {
+	return n.Cap >= 121
+}
+
 type UserProfile struct {
 	ID            int64
 	LoginName     string
