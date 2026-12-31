@@ -183,9 +183,6 @@ func (m *Manager) renew(domain string) <-chan singleflight.Result {
 		}
 		m.access.Lock()
 		defer m.access.Unlock()
-		if err = orderCtx.Err(); err != nil {
-			return nil, err
-		}
 		path := m.path(domain)
 		err = filemanager.WriteFileAtomic(m.ctx, path+".key", fresh.PrivateKeyPEM, 0o600)
 		if err != nil {

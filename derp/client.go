@@ -294,6 +294,9 @@ func (c *Client) receive(relay *regionConn, packet *buf.Buffer) {
 	relay.lastReceived = now
 	if f[0] != recvPacket && f[0] != peerGone {
 		c.access.Unlock()
+		if f[0] == health && len(f.payload()) != 0 {
+			c.options.Logger.Warn("DERP ", relay.region.RegionID, " (", relay.region.RegionCode, "): ", string(f.payload()))
+		}
 		packet.Release()
 		return
 	}

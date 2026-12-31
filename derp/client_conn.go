@@ -149,23 +149,7 @@ func (c *ClientConn) Receive() (key.NodePublic, *buf.Buffer, error) {
 
 func (c *ClientConn) read() (*buf.Buffer, error) {
 	c.socket.SetReadDeadline(time.Now().Add(readTimeout))
-	packet, err := c.frameConn.read()
-	if err != nil {
-		return nil, err
-	}
-	switch packet.Byte(0) {
-	case restarting:
-		err = E.New("DERP server restarting")
-	case health:
-		if packet.Len() > headerSize {
-			err = E.New("DERP server: ", string(packet.From(headerSize)))
-		}
-	}
-	if err != nil {
-		packet.Release()
-		return nil, err
-	}
-	return packet, nil
+	return c.frameConn.read()
 }
 
 func (c *ClientConn) write(f []byte) error {

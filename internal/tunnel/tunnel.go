@@ -133,7 +133,7 @@ func (t *Tunnel) Outbound(peer *Peer, buffer *buf.Buffer, routed bool) wireguard
 	if p.protocol == udp && !p.continuation {
 		flow := udpFlow{p.destination, p.source}
 		if routed {
-			t.filter.udp.Store(flow, view.Key)
+			t.filter.udp.Store(flow, struct{}{})
 		} else {
 			t.filter.udp.Delete(flow)
 		}

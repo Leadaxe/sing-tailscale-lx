@@ -193,6 +193,10 @@ func (t *Transport) receiveRelayControl(source path, packet []byte) {
 			p.access.Unlock()
 			return
 		}
+		if binding.answer.payload != nil {
+			p.access.Unlock()
+			return
+		}
 		payload[0] = discoAnswer
 		t.env.Logger.Trace("peer ", p.config, " answering relay challenge from ", source)
 		binding.answer = discoMessage{shared: binding.shared, destination: source, payload: payload, control: true}

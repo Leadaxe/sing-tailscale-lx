@@ -3,12 +3,14 @@ package transport
 import (
 	"net"
 	"net/netip"
+	"syscall"
 	"time"
 
 	"github.com/sagernet/sing-tailscale/derp"
 	"github.com/sagernet/sing-tailscale/key"
 	"github.com/sagernet/sing-wireguard"
 	"github.com/sagernet/sing/common/buf"
+	E "github.com/sagernet/sing/common/exceptions"
 )
 
 type udpSource struct {
@@ -92,7 +94,7 @@ func (p *Peer) Send(packets []*buf.Buffer) error {
 	if active != nil {
 		if direct.fresh(now) {
 			err := active.sendUDP(direct.path, packets)
-			if err != nil {
+			if E.IsMulti(err, syscall.EHOSTUNREACH) {
 				p.access.Lock()
 				if p.best == direct {
 					t.env.Logger.Debug("peer ", p.config, " lost path ", direct.path, ": ", err)
@@ -128,7 +130,7 @@ func (p *Peer) selectDERP(region int, reverse bool) {
 	case p.derpRegion != 0:
 		reason = "route changed"
 	case p.best.address.IsValid() && p.best.confirmed.IsZero():
-		reason = "network changed"
+		reason = "path invalidated"
 	case p.best.address.IsValid():
 		reason = "path expired"
 	case p.disco.IsZero():

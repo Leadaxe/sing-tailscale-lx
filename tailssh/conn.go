@@ -36,6 +36,7 @@ type Conn[U User[U]] struct {
 	destination netip.AddrPort
 	self        *control.Node
 	peer        *control.Node
+	profile     control.UserProfile
 }
 
 type AuthorizeRequest struct {
@@ -88,7 +89,6 @@ func (c *Conn[U]) Authorize(ctx context.Context, request AuthorizeRequest) (*Aut
 	if !action.Accept {
 		return nil, E.New("SSH policy action neither accepts nor rejects")
 	}
-	peer := snapshot.PeerByIP(c.source.Addr())
 	randomBytes := make([]byte, 5)
 	rand.Read(randomBytes)
 	return &Authorization[U]{
@@ -96,8 +96,8 @@ func (c *Conn[U]) Authorize(ctx context.Context, request AuthorizeRequest) (*Aut
 		SSHUser:      request.SSHUser,
 		LocalUser:    user,
 		Action:       action,
-		Peer:         peer,
-		Profile:      snapshot.Network.UserProfiles[peer.User],
+		Peer:         c.peer,
+		Profile:      c.profile,
 		conn:         c,
 		decision:     decision,
 		snapshot:     snapshot,
@@ -139,15 +139,15 @@ func (c *Conn[U]) holdAndDelegate(ctx context.Context, request AuthorizeRequest,
 func (c *Conn[U]) evaluate(snapshot *tailscale.Snapshot, sshUser string, lookup func(name string) (U, error), now time.Time) (*decision, U, error) {
 	var user U
 	peer := snapshot.PeerByIP(c.source.Addr())
-	if peer == nil || peer.ID != c.peer.ID || peer.User != c.peer.User || peer.UnsignedPeerAPIOnly || snapshot.Network.Self.ID != c.self.ID {
+	if peer == nil || peer.ID != c.peer.ID || peer.UnsignedPeerAPIOnly || snapshot.Network.Self.ID != c.self.ID {
 		return nil, user, E.New("SSH peer identity changed")
 	}
 	lookupSSHUser := sync.OnceValues(func() (U, error) {
 		return lookup(sshUser)
 	})
 	decision, err := match(snapshot.Network.SSHPolicy, matchRequest{
-		peer:    peer,
-		profile: snapshot.Network.UserProfiles[peer.User],
+		peer:    c.peer,
+		profile: c.profile,
 		source:  c.source.Addr(),
 		sshUser: sshUser,
 	}, now, func() bool {

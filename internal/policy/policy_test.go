@@ -14,7 +14,7 @@ func TestAccessGrants(t *testing.T) {
 	err := json.Unmarshal([]byte(`[
 		{"SrcIPs":["100.64.0.1-100.64.0.4","cap:operator"],"IPProto":[6],"DstPorts":[{"IP":"100.64.2.0/24","Ports":{"First":22,"Last":23}}]},
 		{"SrcIPs":["100.64.0.0/24"],"CapGrant":[{"Dsts":["100.64.2.1/32"],"CapMap":{"file-sharing":null,"app":["read"]}}]},
-		{"SrcIPs":["100.64.0.1"],"DstPorts":[{"IP":"2000::/3","Ports":{"First":0,"Last":65535}}]},
+		{"SrcIPs":["100.64.0.1"],"DstPorts":[{"IP":"0.0.0.0/5","Ports":{"First":0,"Last":65535}}]},
 		{"SrcIPs":["100.64.0.2"],"DstPorts":[{"IP":"203.0.113.0/24","Ports":{"First":0,"Last":65535}}]}
 	]`), &rules)
 	if err != nil {

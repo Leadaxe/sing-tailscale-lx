@@ -69,7 +69,7 @@ func (n *stunClient) probe(ctx context.Context, sockets sockets, server netip.Ad
 }
 
 func (n *networkSurvey) measureSTUN(active *binding, regions []*derp.Region, home int, recent map[int]float64, measureAll bool) []measurement {
-	ctx, cancel := context.WithTimeout(active.ctx, 1500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(active.ctx, 3*time.Second)
 	defer cancel()
 	var wait sync.WaitGroup
 	var access sync.Mutex

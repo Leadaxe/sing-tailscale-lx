@@ -389,6 +389,9 @@ func (d *DNS) Exchange(message *dns.Msg, useDefault bool) (*dns.Msg, []*Resolver
 		}
 		return response, nil
 	case !matched && useDefault:
+		if len(d.DefaultResolvers) == 0 {
+			return responseStatus(message, dns.RcodeServerFailure), nil
+		}
 		result.resolvers = d.DefaultResolvers
 	}
 	if len(result.resolvers) == 0 {

@@ -37,8 +37,25 @@ func presence(peer key.NodePublic, address netip.AddrPort, info clientHello, not
 }
 
 func (c *serverConn) notify(update []byte) {
-	if !c.outgoing.enqueue(update) {
-		c.cancel()
+	c.updateAccess.Lock()
+	c.updates = append(c.updates, update...)
+	c.updateAccess.Unlock()
+	select {
+	case c.updated <- struct{}{}:
+	default:
+	}
+}
+
+type meshRoute struct {
+	outgoing outbox
+	done     <-chan struct{}
+}
+
+func (r *meshRoute) forward(packet *buf.Buffer) {
+	select {
+	case r.outgoing <- packet:
+	case <-r.done:
+		packet.Release()
 	}
 }
 
@@ -105,10 +122,12 @@ func (s *Server) AddMesh(host string, dialContext func(ctx context.Context) (net
 }
 
 func (s *Server) watchMesh(conn *ClientConn) error {
-	outgoing := make(outbox, queueCapacity)
-	defer outgoing.drain()
-	outgoing.enqueue(newFrame(watchConns, 0))
-	err := runSession(s.ctx, conn, outgoing, func(packet *buf.Buffer) error {
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+	route := &meshRoute{outgoing: make(outbox, queueCapacity), done: ctx.Done()}
+	defer route.outgoing.drain()
+	route.outgoing.enqueue(newFrame(watchConns, 0))
+	err := runSession(ctx, conn, route.outgoing, func(packet *buf.Buffer) error {
 		defer packet.Release()
 		f := frame(packet.Bytes())
 		s.access.Lock()
@@ -117,11 +136,11 @@ func (s *Server) watchMesh(conn *ClientConn) error {
 		case peerPresent:
 			peer := key.NodePublic(f.payload())
 			if peer != s.public && peer != conn.peer {
-				s.remote[peer] = outgoing
+				s.remote[peer] = route
 			}
 		case peerGone:
 			peer := key.NodePublic(f.payload())
-			if s.remote[peer] == outgoing {
+			if s.remote[peer] == route {
 				delete(s.remote, peer)
 				s.disconnected(peer)
 			}
@@ -129,8 +148,8 @@ func (s *Server) watchMesh(conn *ClientConn) error {
 		return nil
 	})
 	s.access.Lock()
-	for peer, route := range s.remote {
-		if route == outgoing {
+	for peer, current := range s.remote {
+		if current == route {
 			delete(s.remote, peer)
 			s.disconnected(peer)
 		}
