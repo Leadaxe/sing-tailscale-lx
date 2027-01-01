@@ -45,7 +45,7 @@ func (c *Client) PeerPath(publicKey key.NodePublic) PeerPath {
 }
 
 // Warnings returns what is wrong with the node: a rejected auth key, the messages of the control
-// server and the exit node that cannot be used.
+// server with a failed Tailnet Lock check, and the exit node that cannot be used.
 func (s *Snapshot) Warnings() []string {
 	var warnings []string
 	if s.keyRejection != nil {

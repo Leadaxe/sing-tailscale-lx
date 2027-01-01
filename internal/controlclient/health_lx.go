@@ -3,6 +3,8 @@ package controlclient
 import (
 	"maps"
 	"slices"
+
+	"github.com/sagernet/sing-tailscale/control"
 )
 
 // lx: the warnings the control server sends with the map. Health is the list
@@ -53,4 +55,12 @@ func (h *healthState) apply(update *healthResponse) []string {
 		}
 	}
 	return warnings
+}
+
+// warnLockedOut keeps a failed check of Tailnet Lock among the warnings. Upstream
+// writes it to the log only, and the node is running with no peers it may reach.
+func warnLockedOut(network *control.NetworkMap, err error) {
+	if err != nil {
+		network.Health = append(slices.Clone(network.Health), "locked out by Tailnet Lock: "+err.Error())
+	}
 }

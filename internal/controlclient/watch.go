@@ -127,6 +127,7 @@ func (c *Client) Watch(ctx context.Context, request MapRequest, onChange func(*c
 			c.options.Logger.WarnContext(ctx, E.Cause(err, "local node is locked out by Tailnet Lock"))
 		}
 		lockedOut = err != nil
+		warnLockedOut(network, err) // lx
 		if summary := update.summary(); summary != "" {
 			c.options.Logger.TraceContext(ctx, "received network map: ", summary)
 		}

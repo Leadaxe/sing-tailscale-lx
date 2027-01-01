@@ -2,8 +2,11 @@ package controlclient
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
+
+	"github.com/sagernet/sing-tailscale/control"
 )
 
 func TestHealthPatches(t *testing.T) {
@@ -25,5 +28,14 @@ func TestHealthPatches(t *testing.T) {
 		if got := state.apply(&response.healthResponse); !slices.Equal(got, step.want) {
 			t.Fatalf("step %d: %q, want %q", i, got, step.want)
 		}
+	}
+}
+
+func TestLockedOutWarning(t *testing.T) {
+	network := &control.NetworkMap{Health: []string{"old"}}
+	warnLockedOut(network, nil)
+	warnLockedOut(network, errors.New("no signature"))
+	if !slices.Equal(network.Health, []string{"old", "locked out by Tailnet Lock: no signature"}) {
+		t.Fatalf("%q", network.Health)
 	}
 }
