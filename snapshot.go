@@ -18,17 +18,15 @@ const (
 	StateStarting         = "Starting"
 	StateNeedsLogin       = "NeedsLogin"
 	StateNeedsMachineAuth = "NeedsMachineAuth"
-	StateNeedsTailnetLock = "NeedsTailnetLock"
 	StateRunning          = "Running"
 	StateStopped          = "Stopped"
 )
 
 type Snapshot struct {
-	State     string
-	LockError error
-	AuthURL   string
-	Online    bool
-	Changed   <-chan struct{}
+	State   string
+	AuthURL string
+	Online  bool
+	Changed <-chan struct{}
 	networkView
 	keyRejection error // lx
 }
@@ -46,6 +44,7 @@ type networkView struct {
 	policy         *policy.Policy
 	advertisesExit bool
 	exitProblem    string
+	filterProblem  string
 }
 
 func (s *Snapshot) IsLocalAddress(ip netip.Addr) bool {

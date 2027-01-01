@@ -18,15 +18,18 @@ const (
 	tsmp  = 99
 )
 
+const minFragmentOffset = header.IPv4MaximumHeaderSize + header.TCPMinimumSize
+
 type packet struct {
-	network      header.Network
-	protocol     uint8
-	transport    []byte
-	source       netip.AddrPort
-	destination  netip.AddrPort
-	fragmentID   uint32
-	more         bool
-	continuation bool
+	network        header.Network
+	protocol       uint8
+	transport      []byte
+	source         netip.AddrPort
+	destination    netip.AddrPort
+	fragmentID     uint32
+	fragmentOffset int
+	more           bool
+	continuation   bool
 }
 
 func parsePacket(data []byte) (packet, bool) {
@@ -40,7 +43,8 @@ func parsePacket(data []byte) (packet, bool) {
 		p.network = ip
 		p.protocol = ip.Protocol()
 		p.transport = ip.Payload()
-		p.more, p.continuation = ip.More(), ip.FragmentOffset() != 0
+		p.fragmentOffset = int(ip.FragmentOffset())
+		p.more, p.continuation = ip.More(), p.fragmentOffset != 0
 		p.fragmentID = uint32(ip.ID())
 	case header.IPv6Version:
 		ip := header.IPv6(data)
@@ -101,7 +105,8 @@ func (p *packet) skipExtensionHeaders() bool {
 			return false
 		}
 		p.protocol, p.transport = fragment.NextHeader(), fragment.Payload()
-		p.more, p.continuation = fragment.More(), fragment.FragmentOffset() != 0
+		p.fragmentOffset = int(fragment.FragmentOffset()) * header.IPv6FragmentExtHdrFragmentOffsetBytesPerUnit
+		p.more, p.continuation = fragment.More(), p.fragmentOffset != 0
 		p.fragmentID = fragment.ID()
 	}
 	return true

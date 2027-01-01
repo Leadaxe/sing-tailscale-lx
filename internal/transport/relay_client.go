@@ -39,7 +39,7 @@ func (p *Peer) publishTarget() {
 }
 
 func (p *Peer) requestRelay(now time.Time) []discoMessage {
-	if now.Sub(p.relay.requested) < 10*time.Second || p.relay.binding != nil && now.Before(p.relay.binding.deadline) {
+	if !p.config.RelayCapable || now.Sub(p.relay.requested) < 10*time.Second || p.relay.binding != nil && now.Before(p.relay.binding.deadline) {
 		return nil
 	}
 	index := p.transport.peers.Load()
@@ -122,7 +122,7 @@ func (t *Transport) handleRelayMessage(sender *Peer, source path, disco key.Disc
 	}
 	sender.access.Lock()
 	defer sender.access.Unlock()
-	if sender.disco != remote || remote != disco {
+	if !sender.config.RelayCapable || sender.disco != remote || remote != disco {
 		return nil
 	}
 	return sender.useRelay(endpoint, nil, now)
@@ -190,6 +190,10 @@ func (t *Transport) receiveRelayControl(source path, packet []byte) {
 		}
 		payload, ok := binding.shared.Open(packet[discoHeader:])
 		if !ok || len(payload) < 74 || payload[0] != discoChallenge || binary.BigEndian.Uint32(payload[2:]) != source.vni || binary.BigEndian.Uint32(payload[6:]) != binding.generation || key.DiscoPublic(payload[10:]) != p.disco {
+			p.access.Unlock()
+			return
+		}
+		if binding.answer.payload != nil {
 			p.access.Unlock()
 			return
 		}

@@ -231,7 +231,7 @@ func (i *Inbox) receive(incoming *transfer, content io.Reader) (err error) {
 		delete(i.transfers, incoming.partial)
 		i.access.Unlock()
 		if err != nil && !errors.Is(err, ErrCanceled) {
-			i.scheduleExpiry(incoming.partial, expiryDelay)
+			i.scheduleExpiry(incoming.partial)
 		}
 		i.notify()
 		i.onEvent(Event{

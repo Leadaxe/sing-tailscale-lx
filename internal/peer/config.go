@@ -23,6 +23,7 @@ type Config struct {
 	HomeDERP      int
 	Endpoints     []netip.AddrPort
 	WireGuardOnly bool
+	RelayCapable  bool
 	Relay         bool
 	RelayTarget   bool
 }

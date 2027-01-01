@@ -70,6 +70,7 @@ func (s *Server[U]) NewConn(source, destination netip.AddrPort) (*Conn[U], error
 		destination: destination,
 		self:        snapshot.Network.Self,
 		peer:        peer,
+		profile:     snapshot.Network.UserProfiles[peer.User],
 	}, nil
 }
 

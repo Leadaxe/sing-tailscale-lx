@@ -82,7 +82,7 @@ func (a *Authority) SignAuthKey(authKey string, nodeKey key.NodePublic) (string,
 	return plain, common.Must1(encoder.Marshal(proof)), nil
 }
 
-func (a *Authority) Rotate(oldKey, newKey key.NodePublic, encoded []byte) ([]byte, error) {
+func (a *Authority) Rotate(newKey key.NodePublic, encoded []byte) ([]byte, error) {
 	var previous signature
 	err := decoder.Unmarshal(encoded, &previous)
 	if err != nil {
@@ -94,14 +94,6 @@ func (a *Authority) Rotate(oldKey, newKey key.NodePublic, encoded []byte) ([]byt
 	}
 	if signedKey == newKey {
 		return encoded, nil
-	}
-	if oldKey.IsZero() || signedKey != oldKey {
-		return nil, E.New("unexpected previous node key")
-	}
-	if state := a.active.Load(); state != nil {
-		if _, err = state.trust.verifyNode(oldKey, encoded); err != nil {
-			return nil, E.Cause(err, "verify previous node signature")
-		}
 	}
 	var chain []*signature
 	anchor := -1

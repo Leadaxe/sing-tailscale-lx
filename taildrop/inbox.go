@@ -124,7 +124,6 @@ func (i *Inbox) sweep() {
 	if err != nil {
 		return
 	}
-	now := time.Now()
 	for _, entry := range entries {
 		if !entry.Type().IsRegular() {
 			continue
@@ -132,11 +131,7 @@ func (i *Inbox) sweep() {
 		name := entry.Name()
 		switch {
 		case strings.HasSuffix(name, partialSuffix):
-			information, err := entry.Info()
-			if err != nil {
-				continue
-			}
-			i.scheduleExpiry(name, expiryDelay-now.Sub(information.ModTime()))
+			i.scheduleExpiry(name)
 		case strings.HasSuffix(name, deletedSuffix):
 			err = root.Remove(strings.TrimSuffix(name, deletedSuffix))
 			if err == nil || os.IsNotExist(err) {
@@ -145,7 +140,7 @@ func (i *Inbox) sweep() {
 					continue
 				}
 			}
-			i.scheduleExpiry(name, expiryDelay)
+			i.scheduleExpiry(name)
 		}
 	}
 }
@@ -395,7 +390,7 @@ func (i *Inbox) Delete(name string) error {
 			return E.Cause(err, "taildrop: delete received file")
 		}
 		marker.Close()
-		i.scheduleExpiry(name+deletedSuffix, expiryDelay)
+		i.scheduleExpiry(name + deletedSuffix)
 		break
 	}
 	i.access.Lock()
@@ -418,13 +413,13 @@ func (i *Inbox) Cancel(senderID string, name string) {
 	active.interrupt()
 }
 
-func (i *Inbox) scheduleExpiry(name string, delay time.Duration) {
+func (i *Inbox) scheduleExpiry(name string) {
 	i.access.Lock()
 	defer i.access.Unlock()
 	if i.closed || i.expiry[name] != nil {
 		return
 	}
-	i.expiry[name] = time.AfterFunc(max(delay, 0), func() {
+	i.expiry[name] = time.AfterFunc(expiryDelay, func() {
 		i.expire(name)
 	})
 }
@@ -449,13 +444,13 @@ func (i *Inbox) expire(name string) {
 		return
 	}
 	if active {
-		i.scheduleExpiry(name, expiryDelay)
+		i.scheduleExpiry(name)
 		return
 	}
 	root, err := filemanager.OpenRoot(i.ctx, i.directory)
 	if err != nil {
 		if !os.IsNotExist(err) {
-			i.scheduleExpiry(name, expiryDelay)
+			i.scheduleExpiry(name)
 		}
 		return
 	}
@@ -463,7 +458,7 @@ func (i *Inbox) expire(name string) {
 	if baseName, isMarker := strings.CutSuffix(name, deletedSuffix); isMarker {
 		err = root.Remove(baseName)
 		if err != nil && !os.IsNotExist(err) {
-			i.scheduleExpiry(name, expiryDelay)
+			i.scheduleExpiry(name)
 			return
 		}
 		i.access.Lock()
@@ -474,6 +469,6 @@ func (i *Inbox) expire(name string) {
 	}
 	err = root.Remove(name)
 	if err != nil && !os.IsNotExist(err) {
-		i.scheduleExpiry(name, expiryDelay)
+		i.scheduleExpiry(name)
 	}
 }

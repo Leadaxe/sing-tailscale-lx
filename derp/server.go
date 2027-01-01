@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/hex"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/sagernet/sing-tailscale/key"
+	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/logger"
@@ -30,9 +32,9 @@ type Server struct {
 	public   key.NodePublic
 	wait     sync.WaitGroup
 	access   sync.Mutex
-	clients  map[key.NodePublic]*serverConn
+	clients  map[key.NodePublic][]*serverConn
 	watchers map[*serverConn]struct{}
-	remote   map[key.NodePublic]outbox
+	remote   map[key.NodePublic]*meshRoute
 	sentTo   map[key.NodePublic]map[*serverConn]struct{}
 }
 
@@ -46,9 +48,9 @@ func NewServer(options ServerOptions) (*Server, error) {
 		cancel:   cancel,
 		options:  options,
 		public:   options.PrivateKey.Public(),
-		clients:  make(map[key.NodePublic]*serverConn),
+		clients:  make(map[key.NodePublic][]*serverConn),
 		watchers: make(map[*serverConn]struct{}),
-		remote:   make(map[key.NodePublic]outbox),
+		remote:   make(map[key.NodePublic]*meshRoute),
 		sentTo:   make(map[key.NodePublic]map[*serverConn]struct{}),
 	}, nil
 }
@@ -57,6 +59,7 @@ type MeshKey [32]byte
 
 func ParseMeshKey(value string) (MeshKey, error) {
 	var meshKey MeshKey
+	value = strings.TrimSpace(value)
 	if hex.DecodedLen(len(value)) != len(meshKey) {
 		return MeshKey{}, E.New("DERP mesh key must contain 64 hex digits")
 	}
@@ -86,13 +89,18 @@ func (s *Server) Close() error {
 func (s *Server) register(peer *serverConn) {
 	s.access.Lock()
 	defer s.access.Unlock()
-	if previous := s.clients[peer.key]; previous != nil {
-		previous.cancel()
-	}
-	s.clients[peer.key] = peer
+	s.clients[peer.key] = append(s.clients[peer.key], peer)
 	for watcher := range s.watchers {
 		watcher.notify(peer.present)
 	}
+}
+
+func (s *Server) activeClient(peer key.NodePublic) *serverConn {
+	connections := s.clients[peer]
+	if len(connections) == 0 {
+		return nil
+	}
+	return connections[len(connections)-1]
 }
 
 func (s *Server) unregister(peer *serverConn) {
@@ -105,7 +113,9 @@ func (s *Server) unregister(peer *serverConn) {
 			delete(s.sentTo, source)
 		}
 	}
-	if s.clients[peer.key] != peer {
+	connections := common.Filter(s.clients[peer.key], func(it *serverConn) bool { return it != peer })
+	if len(connections) != 0 {
+		s.clients[peer.key] = connections
 		return
 	}
 	delete(s.clients, peer.key)
@@ -129,35 +139,46 @@ func (s *Server) disconnected(source key.NodePublic) {
 }
 
 func (s *Server) handle(peer *serverConn, packet *buf.Buffer) error {
+	route, err := s.dispatch(peer, packet)
+	if route != nil {
+		route.forward(packet)
+	}
+	return err
+}
+
+func (s *Server) dispatch(peer *serverConn, packet *buf.Buffer) (*meshRoute, error) {
 	s.access.Lock()
 	defer s.access.Unlock()
+	if connections := s.clients[peer.key]; connections[len(connections)-1] != peer {
+		index := slices.Index(connections, peer)
+		s.clients[peer.key] = append(slices.Delete(connections, index, index+1), peer)
+	}
 	f := frame(packet.Bytes())
 	switch f[0] {
 	case sendPacket:
 		destination := key.NodePublic(f.payload())
-		if recipient := s.clients[destination]; recipient != nil {
+		if recipient := s.activeClient(destination); recipient != nil {
 			f[0] = recvPacket
 			copy(f.payload(), peer.key[:])
 			s.deliver(peer.key, recipient, packet)
-			return nil
+			return nil, nil
 		}
 		if route := s.remote[destination]; route != nil {
 			packet.Advance(headerSize)
 			prependPacket(packet, forwardPacket, peer.key)
-			route.write(packet)
-			return nil
+			return route, nil
 		}
 		peer.outgoing.enqueue(packetFrame(peerGone, destination, []byte{1}))
 	case forwardPacket, watchConns, closePeer:
 		if !peer.mesh {
 			packet.Release()
-			return E.New("DERP mesh authorization required")
+			return nil, E.New("DERP mesh authorization required")
 		}
 		s.handleMesh(peer, packet)
-		return nil
+		return nil, nil
 	}
 	packet.Release()
-	return nil
+	return nil, nil
 }
 
 func (s *Server) deliver(source key.NodePublic, recipient *serverConn, packet *buf.Buffer) {

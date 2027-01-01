@@ -32,7 +32,6 @@ type node struct {
 	state      string
 	authURL    string
 	logout     *logout
-	lockError  error
 	view       networkView
 	exit       string
 	exitStacks engine.ExitStacks
@@ -63,7 +62,7 @@ func (n *node) run(c *Client) {
 		n.active = nil
 		n.leave()
 		n.authURL = ""
-		n.transition(StateStopped, nil)
+		n.transition(StateStopped)
 		n.runtime.Logger.Debug("closed node")
 	}()
 	for {
@@ -121,17 +120,14 @@ func (n *node) run(c *Client) {
 	}
 }
 
-func (n *node) transition(state string, lockError error) {
+func (n *node) transition(state string) {
 	if state != n.state {
 		switch state {
 		case StateNeedsMachineAuth:
 			n.runtime.Logger.Info("waiting for device authorization")
 		case StateRunning:
-			switch n.state {
-			case StateNeedsMachineAuth:
+			if n.state == StateNeedsMachineAuth {
 				n.runtime.Logger.Info("device authorized")
-			case StateNeedsTailnetLock:
-				n.runtime.Logger.Info("tailnet lock verified")
 			}
 		case StateStopped:
 			if n.ctx.Err() == nil {
@@ -145,7 +141,7 @@ func (n *node) transition(state string, lockError error) {
 			}
 		}
 	}
-	n.state, n.lockError = state, lockError
+	n.state = state
 	n.notify()
 }
 
@@ -154,7 +150,7 @@ func (n *node) notify() {
 	if n.state == StateRunning {
 		session = n.session
 	}
-	snapshot := Snapshot{State: n.state, AuthURL: n.authURL, LockError: n.lockError, networkView: n.view, keyRejection: n.control.KeyRejection()}
+	snapshot := Snapshot{State: n.state, AuthURL: n.authURL, networkView: n.view, keyRejection: n.control.KeyRejection()}
 	if n.authURL != "" {
 		snapshot.State = StateNeedsLogin
 	}
@@ -166,7 +162,7 @@ func (n *node) login() {
 	n.pending, n.retry = nil, nil
 	n.authURL = ""
 	if n.state != StateRunning || n.session == nil {
-		n.transition(StateStarting, nil)
+		n.transition(StateStarting)
 	}
 	n.control.Login(true)
 }
@@ -205,14 +201,14 @@ func (n *node) handle(event controlclient.Event) {
 		}
 		n.authURL = ""
 		if !update.MachineAuthorized {
-			n.revoke(StateNeedsMachineAuth, nil)
+			n.revoke()
 		} else {
-			n.transition(StateStarting, nil)
+			n.transition(StateStarting)
 		}
 		err = n.watch(update.NodeKey)
 	case controlclient.MapUpdated:
 		if !update.Network.Self.MachineAuthorized {
-			n.revoke(StateNeedsMachineAuth, nil)
+			n.revoke()
 			return
 		}
 		err = n.apply(update.Network, n.exit, true)
@@ -220,7 +216,7 @@ func (n *node) handle(event controlclient.Event) {
 			if retryingMap {
 				n.runtime.Logger.Debug("network configuration recovered")
 			}
-			n.transition(StateRunning, nil)
+			n.transition(StateRunning)
 		}
 	case controlclient.KeyExpired, controlclient.AccessRevoked:
 		if _, expired := event.(controlclient.KeyExpired); expired {
@@ -229,12 +225,7 @@ func (n *node) handle(event controlclient.Event) {
 			n.runtime.Logger.Info("access to tailnet revoked")
 		}
 		n.leave()
-		n.transition(StateStarting, nil)
-	case controlclient.LockFailed:
-		if n.lockError == nil || n.lockError.Error() != update.Err.Error() {
-			n.runtime.Logger.Error(update.Err)
-		}
-		n.revoke(StateNeedsTailnetLock, update.Err)
+		n.transition(StateStarting)
 	}
 	if err != nil {
 		n.runtime.Logger.Error(err)
@@ -245,7 +236,7 @@ func (n *node) handle(event controlclient.Event) {
 	}
 }
 
-func (n *node) revoke(state string, err error) {
+func (n *node) revoke() {
 	n.view = emptyView()
 	n.pruneExitStacks(&n.view)
 	if n.session != nil {
@@ -257,7 +248,7 @@ func (n *node) revoke(state string, err error) {
 	if clearErr := n.configure(InterfaceConfig{}); clearErr != nil {
 		n.runtime.Logger.Error(E.Cause(clearErr, "clear interface"))
 	}
-	n.transition(state, err)
+	n.transition(StateNeedsMachineAuth)
 }
 
 func (n *node) apply(network *control.NetworkMap, exit string, online bool) error {
@@ -285,7 +276,7 @@ func (n *node) apply(network *control.NetworkMap, exit string, online bool) erro
 		}
 		n.bindExitStacks(&next.view)
 		if err = n.configure(next.device); err != nil {
-			return E.Cause(err, "configure interface")
+			n.runtime.Logger.Error(E.Cause(err, "configure interface"))
 		}
 		if resume {
 			if err = n.session.Resume(); err != nil {

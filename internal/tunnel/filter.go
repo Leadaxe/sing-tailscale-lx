@@ -12,7 +12,7 @@ import (
 )
 
 type packetFilter struct {
-	udp       *cache.LruCache[udpFlow, key.NodePublic]
+	udp       *cache.LruCache[udpFlow, struct{}]
 	fragments *cache.LruCache[fragment, fragmentOwner]
 }
 
@@ -35,11 +35,7 @@ type fragment struct {
 
 func newPacketFilter() packetFilter {
 	return packetFilter{
-		udp: cache.New(
-			cache.WithSize[udpFlow, key.NodePublic](65536),
-			cache.WithAge[udpFlow, key.NodePublic](300),
-			cache.WithUpdateAgeOnGet[udpFlow, key.NodePublic](),
-		),
+		udp: cache.New(cache.WithSize[udpFlow, struct{}](8192)),
 		fragments: cache.New(
 			cache.WithSize[fragment, fragmentOwner](4096),
 			cache.WithAge[fragment, fragmentOwner](30),
@@ -63,8 +59,7 @@ func (t *Tunnel) accept(peer *peerView, p *packet) bool {
 		return false
 	}
 	if p.continuation {
-		owner, found := t.filter.fragments.Load(p.fragment())
-		return found && owner == fragmentOwner{peer: peer.Key}
+		return p.fragmentOffset >= minFragmentOffset
 	}
 	if !t.allowFlow(peer, p, local) {
 		if p.protocol == tcp && isSyn(p.transport) && local {
@@ -93,7 +88,7 @@ func (f *packetFilter) ownedByStack(stack Stack, peer key.NodePublic, p *packet)
 		protocol, local, remote = original.protocol, original.source, original.destination
 	}
 	if protocol == udp {
-		if routedPeer, found := f.udp.Load(udpFlow{remote, local}); found && routedPeer == peer {
+		if _, found := f.udp.Load(udpFlow{remote, local}); found {
 			return false
 		}
 	}
@@ -119,7 +114,7 @@ func (t *Tunnel) allowFlow(peer *peerView, p *packet, local bool) bool {
 			return true
 		}
 	case udp:
-		if owner, found := t.filter.udp.Load(udpFlow{p.source, p.destination}); found && owner == peer.Key {
+		if _, found := t.filter.udp.Load(udpFlow{p.source, p.destination}); found {
 			return true
 		}
 	case icmp4, icmp6:

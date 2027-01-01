@@ -15,6 +15,8 @@ import (
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
 	N "github.com/sagernet/sing/common/network"
+
+	"golang.org/x/crypto/blake2s"
 )
 
 type relayServer struct {
@@ -23,6 +25,7 @@ type relayServer struct {
 	sockets    sockets
 	privateKey key.DiscoPrivate
 	publicKey  key.DiscoPublic
+	secret     [blake2s.Size]byte
 	static     []netip.AddrPort
 	stun       stunClient
 	samples    chan networkSample
@@ -44,18 +47,19 @@ type allocation struct {
 type participant struct {
 	shared     key.Shared
 	generation uint32
-	challenge  [32]byte
-	pending    netip.AddrPort
 	bound      netip.AddrPort
 	lastPacket time.Time
 }
 
 func newRelayServer(port uint16, static []netip.AddrPort) *relayServer {
 	privateKey := key.NewDisco()
+	var secret [blake2s.Size]byte
+	rand.Read(secret[:])
 	return &relayServer{
 		listenPort: port,
 		privateKey: privateKey,
 		publicKey:  privateKey.Public(),
+		secret:     secret,
 		static:     static,
 		stun:       newSTUNClient(),
 		samples:    make(chan networkSample, 1),
@@ -67,11 +71,14 @@ func newRelayServer(port uint16, static []netip.AddrPort) *relayServer {
 func (r *relayServer) resume(ctx context.Context, transport *Transport, maxPacketSize int) error {
 	env := transport.env
 	sockets, err := transport.listenSockets(ctx, r.listenPort, r.port, maxPacketSize, 0)
+	r.sockets = sockets
 	if err != nil {
+		r.access.Lock()
+		r.addresses = nil
+		r.access.Unlock()
 		return err
 	}
 	r.port = sockets.port()
-	r.sockets = sockets
 	r.setAddresses(nil)
 	r.expire(time.Now())
 	for _, socket := range sockets {
@@ -166,7 +173,7 @@ func (r *relayServer) allocate(clients [2]key.DiscoPublic, now time.Time) (relay
 	r.serial++
 	lease.endpoint = relayEndpoint{
 		server: r.publicKey, clients: clients, serial: r.serial, vni: vni,
-		bindLifetime: 15 * time.Second, idleLifetime: time.Minute, addresses: r.addresses,
+		bindLifetime: 30 * time.Second, idleLifetime: 5 * time.Minute, addresses: r.addresses,
 	}
 	lease.expires = now.Add(lease.endpoint.bindLifetime)
 	r.byClients[clients] = lease
@@ -246,7 +253,7 @@ func (r *relayServer) forward(source netip.AddrPort, packet []byte) netip.AddrPo
 		return netip.AddrPort{}
 	}
 	if header.control {
-		reply := lease.handshake(source, packet[geneveSize:], now)
+		reply := lease.handshake(r.secret, source, packet[geneveSize:], now)
 		r.access.Unlock()
 		if len(reply) != 0 {
 			r.sockets.send([]*buf.Buffer{buf.As(reply)}, source)
@@ -258,7 +265,14 @@ func (r *relayServer) forward(source netip.AddrPort, packet []byte) netip.AddrPo
 	return target
 }
 
-func (a *allocation) handshake(source netip.AddrPort, packet []byte, now time.Time) []byte {
+func relayChallenge(secret [blake2s.Size]byte, source netip.AddrPort, payload []byte) [blake2s.Size]byte {
+	mac := common.Must1(blake2s.New256(secret[:]))
+	mac.Write(payload[2:42])
+	mac.Write(common.Must1(source.MarshalBinary()))
+	return [blake2s.Size]byte(mac.Sum(nil))
+}
+
+func (a *allocation) handshake(secret [blake2s.Size]byte, source netip.AddrPort, packet []byte, now time.Time) []byte {
 	disco := key.DiscoPublic(packet[len(discoMagic):])
 	var index int
 	switch disco {
@@ -280,24 +294,18 @@ func (a *allocation) handshake(source netip.AddrPort, packet []byte, now time.Ti
 	}
 	switch payload[0] {
 	case discoBind:
-		if generation != client.generation {
-			client.pending = source
-			client.generation = generation
-			rand.Read(client.challenge[:])
-		}
-		if client.pending != source {
-			return nil
-		}
+		client.generation = generation
 		payload[0] = discoChallenge
-		copy(payload[42:], client.challenge[:])
+		challenge := relayChallenge(secret, source, payload)
+		copy(payload[42:], challenge[:])
 		return sealDisco(a.endpoint.server, client.shared, payload, a.endpoint.vni, true)
 	case discoAnswer:
-		if generation == client.generation && client.pending == source && client.challenge == [32]byte(payload[42:]) {
+		if generation == client.generation && relayChallenge(secret, source, payload) == [blake2s.Size]byte(payload[42:]) {
 			client.bound = source
-			client.pending = netip.AddrPort{}
+			client.generation = 0
+			client.lastPacket = now
 			if other.bound.IsValid() {
-				client.lastPacket, other.lastPacket = now, now
-				a.expires = now.Add(a.endpoint.idleLifetime)
+				a.expires = other.lastPacket.Add(a.endpoint.idleLifetime)
 			}
 		}
 	}

@@ -161,19 +161,22 @@ func (s *networkView) configurePeer(node *control.Node) (peer.Config, error) {
 		HomeDERP:            node.HomeDERP,
 		Endpoints:           node.Endpoints,
 		WireGuardOnly:       node.IsWireGuardOnly,
+		RelayCapable:        node.SupportsPeerRelay(),
 	}
 	var err error
 	config.AllowedIPs, err = s.allowedIPs(node)
 	if err != nil {
 		return peer.Config{}, err
 	}
-	for _, addr := range node.Addresses {
-		for _, self := range s.Network.Self.Addresses {
-			if self.Addr().BitLen() != addr.Addr().BitLen() {
-				continue
+	if !node.UnsignedPeerAPIOnly {
+		for _, addr := range node.Addresses {
+			for _, self := range s.Network.Self.Addresses {
+				if self.Addr().BitLen() != addr.Addr().BitLen() {
+					continue
+				}
+				config.Relay = config.Relay || s.policy.HasCap(addr.Addr(), self.Addr(), "tailscale.com/cap/relay")
+				config.RelayTarget = config.RelayTarget || config.RelayCapable && s.policy.HasCap(addr.Addr(), self.Addr(), "tailscale.com/cap/relay-target")
 			}
-			config.Relay = config.Relay || s.policy.HasCap(addr.Addr(), self.Addr(), "tailscale.com/cap/relay")
-			config.RelayTarget = config.RelayTarget || node.Hostinfo.PeerRelay && s.policy.HasCap(addr.Addr(), self.Addr(), "tailscale.com/cap/relay-target")
 		}
 	}
 	return config, nil

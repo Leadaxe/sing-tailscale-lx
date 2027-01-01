@@ -10,9 +10,8 @@ import (
 	"sync/atomic"
 
 	E "github.com/sagernet/sing/common/exceptions"
+	"github.com/sagernet/sing/common/logger"
 )
-
-var ErrUnverified = E.New("unverified Tailnet Lock state")
 
 type Identity struct {
 	NetworkLockKey        PrivateKey
@@ -52,7 +51,7 @@ type Authority struct {
 	active         atomic.Pointer[history]
 }
 
-func (id *Identity) Open(ctx context.Context, directory, profileID string, saveDisallowed func([]string) error) (*Authority, error) {
+func (id *Identity) Open(ctx context.Context, logger logger.Logger, directory, profileID string, saveDisallowed func([]string) error) (*Authority, error) {
 	if id.NetworkLockKey == (PrivateKey{}) {
 		_, privateKey, err := ed25519.GenerateKey(nil)
 		if err != nil {
@@ -70,11 +69,12 @@ func (id *Identity) Open(ctx context.Context, directory, profileID string, saveD
 	}
 	a.directory = filepath.Join(directory, "tka-profiles", profileID)
 	current, err := readHistory(ctx, a.directory)
-	if err != nil {
-		return nil, E.Cause(err, "open Tailnet Lock history")
+	if err == nil && current != nil && slices.Contains(a.disallowed, current.trust.id) {
+		err = E.New("retired Tailnet Lock authority")
 	}
-	if current != nil && slices.Contains(a.disallowed, current.trust.id) {
-		return nil, E.New("retired Tailnet Lock authority")
+	if err != nil {
+		logger.Error(E.Cause(err, "open Tailnet Lock history"))
+		return a, nil
 	}
 	a.active.Store(current)
 	return a, nil

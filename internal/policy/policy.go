@@ -55,6 +55,7 @@ type destination struct {
 
 func New(rules []Rule, nodeHasCap func(netip.Addr, string) bool) (*Policy, error) {
 	p := &Policy{nodeHasCap: nodeHasCap}
+	var errs error
 	for i, raw := range rules {
 		r := rule{
 			protocols: raw.IPProto,
@@ -76,28 +77,31 @@ func New(rules []Rule, nodeHasCap func(netip.Addr, string) bool) (*Policy, error
 			}
 			addresses, err := parseRange(source)
 			if err != nil {
-				return nil, E.Cause(err, "rule ", i, " source")
+				errs = E.Errors(errs, E.Cause(err, "rule ", i, " source"))
+				continue
 			}
 			sources.AddRange(addresses)
 		}
 		var err error
 		r.sources, err = sources.IPSet()
 		if err != nil {
-			return nil, E.Cause(err, "rule ", i, " sources")
+			errs = E.Errors(errs, E.Cause(err, "rule ", i, " sources"))
+			continue
 		}
 		for _, dst := range raw.DstPorts {
 			d := destination{ports: dst.Ports}
 			if dst.IP != "*" {
 				d.addresses, err = parseRange(dst.IP)
 				if err != nil {
-					return nil, E.Cause(err, "rule ", i, " destination")
+					errs = E.Errors(errs, E.Cause(err, "rule ", i, " destination"))
+					continue
 				}
 			}
 			r.destinations = append(r.destinations, d)
 		}
 		p.rules = append(p.rules, r)
 	}
-	return p, nil
+	return p, errs
 }
 
 func parseRange(value string) (netipx.IPRange, error) {
@@ -126,16 +130,17 @@ func (p *Policy) matchSource(r *rule, source netip.Addr) bool {
 }
 
 func (p *Policy) Allow(protocol uint8, source, target netip.AddrPort) bool {
+	icmp := protocol == 1 || protocol == 58
 	for i := range p.rules {
 		r := &p.rules[i]
-		if len(r.destinations) == 0 || !slices.Contains(r.protocols, int(protocol)) || !p.matchSource(r, source.Addr()) {
+		if len(r.destinations) == 0 || !icmp && !slices.Contains(r.protocols, int(protocol)) || !p.matchSource(r, source.Addr()) {
 			continue
 		}
 		for _, dst := range r.destinations {
 			if !dst.addresses.IsZero() && !dst.addresses.Contains(target.Addr()) {
 				continue
 			}
-			if protocol == 1 || protocol == 58 || target.Port() >= dst.ports.First && target.Port() <= dst.ports.Last {
+			if icmp || target.Port() >= dst.ports.First && target.Port() <= dst.ports.Last {
 				return true
 			}
 		}

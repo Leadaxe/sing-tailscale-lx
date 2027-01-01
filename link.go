@@ -74,7 +74,7 @@ func (n *node) localizeDERP(network *control.NetworkMap) {
 func (n *node) resume() {
 	ctx, cancel := context.WithCancel(n.ctx)
 	n.active = &activity{Context: ctx, cancel: cancel}
-	n.transition(StateStarting, nil)
+	n.transition(StateStarting)
 	n.control.Resume(n.active)
 }
 
@@ -89,7 +89,7 @@ func (n *node) suspend() {
 	n.active = nil
 	n.control.Suspend()
 	n.authURL = ""
-	n.transition(StateStopped, nil)
+	n.transition(StateStopped)
 }
 
 func (n *node) leave() {
@@ -125,21 +125,15 @@ func (n *node) configure(config InterfaceConfig) error {
 		return nil
 	}
 	err := n.runtime.Configure(config)
-	if err != nil {
-		return err
-	}
 	if !slices.Equal(n.device.Addresses, config.Addresses) {
-		err = n.exitStacks.UpdateAddresses(config.Addresses)
-		if err != nil {
-			return err
-		}
+		err = E.Errors(err, n.exitStacks.UpdateAddresses(config.Addresses))
 	}
 	n.device = config
 	n.services = nil
 	if len(config.Addresses) != 0 {
 		n.services = control.PeerAPIServices(config.Addresses, n.peerAPIPort, n.runtime.ExchangePeerDNS != nil)
 	}
-	return nil
+	return err
 }
 
 func (n *node) rebind() error {

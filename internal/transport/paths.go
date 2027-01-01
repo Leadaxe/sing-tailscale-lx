@@ -141,6 +141,7 @@ func (t *Transport) Commit() {
 	for node, p := range previous.byNode {
 		if next.byNode[node] == nil {
 			p.access.Lock()
+			p.pathState = pathState{}
 			p.replaceDisco(key.DiscoPublic{})
 			p.target.Store(nil)
 			p.access.Unlock()
@@ -157,12 +158,19 @@ func (p *Peer) configure(info *peer.Config, disableRelay bool) {
 	if changed {
 		p.transport.env.Logger.Trace("peer ", info, " endpoints: [", strings.Join(common.Map(info.Endpoints, netip.AddrPort.String), " "), "]")
 	}
-	if p.config == nil || p.config.DiscoKey != info.DiscoKey || p.config.WireGuardOnly != info.WireGuardOnly {
+	switch {
+	case p.config == nil:
+		p.replaceDisco(info.DiscoKey)
+	case p.config.WireGuardOnly != info.WireGuardOnly:
 		if p.best.address.IsValid() {
 			p.transport.env.Logger.Debug("peer ", info, " lost path ", p.best.path, ": discovery configuration changed")
 		}
+		p.pathState = pathState{}
 		p.replaceDisco(info.DiscoKey)
-	} else if changed {
+	case p.config.DiscoKey != info.DiscoKey:
+		p.replaceDisco(info.DiscoKey)
+	}
+	if p.config != nil && changed {
 		p.lastDiscovery = time.Time{}
 		p.probeFailed = false
 		if best := p.best; best.vni == 0 && slices.Contains(p.config.Endpoints, best.address) && !slices.Contains(info.Endpoints, best.address) {
@@ -182,7 +190,12 @@ func (p *Peer) configure(info *peer.Config, disableRelay bool) {
 }
 
 func (p *Peer) replaceDisco(disco key.DiscoPublic) {
-	p.pathState = pathState{}
+	p.best.confirmed = time.Time{}
+	p.probeFailed = false
+	p.lastDiscovery = time.Time{}
+	p.lastReverse = time.Time{}
+	p.relay = relayClient{}
+	p.pending = nil
 	p.disco = key.DiscoPublic{}
 	p.shared = key.Shared{}
 	if disco.IsZero() {

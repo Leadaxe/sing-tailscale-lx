@@ -29,8 +29,6 @@ func acceptEnvPair(pair string, patterns []string) bool {
 		return false
 	}
 	switch {
-	case name == "USER", name == "LOGNAME", name == "HOME", name == "SHELL", name == "PATH":
-		return false
 	case name == "TERM":
 		if !strings.Contains(value, "/") {
 			return true
@@ -51,8 +49,7 @@ func isDangerousEnvVar(name string) bool {
 		return true
 	}
 	switch upper {
-	case "GOTRACEBACK", "GCONV_PATH", "LOCPATH", "NLSPATH", "HOSTALIASES", "RES_OPTIONS", "GLIBC_TUNABLES",
-		"IFS", "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS", "PS4", "GLOBIGNORE":
+	case "GOTRACEBACK", "GCONV_PATH", "LOCPATH", "NLSPATH", "HOSTALIASES", "RES_OPTIONS", "GLIBC_TUNABLES":
 		return true
 	}
 	return false

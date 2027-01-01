@@ -91,7 +91,7 @@ func (d *exitNodeDialer) resolve(n *node, destination netip.Addr) (N.Dialer, err
 	if !peer.ExitNodeOption() || peer.UnsignedPeerAPIOnly {
 		return nil, E.New("peer is not an approved exit node: ", d.name)
 	}
-	if peer.Online == nil || !*peer.Online {
+	if peer.Online != nil && !*peer.Online {
 		return nil, E.New("exit node offline: ", d.name)
 	}
 	if destination.IsValid() && !slices.ContainsFunc(peer.AllowedIPs, func(prefix netip.Prefix) bool {

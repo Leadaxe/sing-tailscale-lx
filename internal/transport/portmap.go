@@ -48,6 +48,7 @@ func (m *portMapper) update(ctx context.Context, env Environment, config mapping
 		Dialer:      env.BindDialer(config.InterfaceName, config.InterfaceIndex, config.Local.Addr()),
 		Description: "sing-box",
 		DisableUPnP: config.DisableUPnP,
+		Multicast:   true,
 	})
 	err := client.Start()
 	if err != nil {

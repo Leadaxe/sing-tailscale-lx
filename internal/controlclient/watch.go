@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-tailscale/control"
-	"github.com/sagernet/sing-tailscale/internal/tailnetlock"
 	E "github.com/sagernet/sing/common/exceptions"
 
 	"github.com/klauspost/compress/zstd"
@@ -63,7 +62,7 @@ func (c *Client) Watch(ctx context.Context, request MapRequest, onChange func(*c
 		return E.Cause(err, "watch network map")
 	}
 	defer body.Close()
-	decoder, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(64<<20))
+	decoder, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(1<<30))
 	if err != nil {
 		return err
 	}
@@ -73,13 +72,14 @@ func (c *Client) Watch(ctx context.Context, request MapRequest, onChange func(*c
 	var lock *lockInfo
 	var compressed, decoded []byte
 	var lastPing string
+	var lockedOut bool
 	for {
 		var size uint32
 		err = binary.Read(body, binary.LittleEndian, &size)
 		if err != nil {
 			return cmp.Or(context.Cause(ctx), err)
 		}
-		if size > 4<<20 {
+		if size > 256<<20 {
 			return E.New("oversized network map frame: ", size)
 		}
 		compressed = slices.Grow(compressed[:0], int(size))[:size]
@@ -107,20 +107,26 @@ func (c *Client) Watch(ctx context.Context, request MapRequest, onChange func(*c
 		if update.TKAInfo != nil {
 			lock = update.TKAInfo
 		}
-		initial := stream.network.Self == nil
 		network := stream.apply(&update)
 		if network.Self == nil {
 			continue
 		}
-		if initial || update.TKAInfo != nil {
+		if !update.incremental() {
+			timeout.Stop()
 			err = c.syncLock(ctx, request.NodeKey, lock)
+			if err != nil {
+				if ctx.Err() != nil {
+					return context.Cause(ctx)
+				}
+				c.options.Logger.WarnContext(ctx, E.Cause(err, "synchronize Tailnet Lock"))
+			}
+			timeout.Reset(idleTimeout)
 		}
-		if err == nil && c.options.TailnetLock.Head() != "" {
-			err = c.verifyNodes(request.NodeKey, network)
+		err = c.filterPeers(network)
+		if err != nil && !lockedOut {
+			c.options.Logger.WarnContext(ctx, E.Cause(err, "local node is locked out by Tailnet Lock"))
 		}
-		if err != nil {
-			return E.Cause(tailnetlock.ErrUnverified, err)
-		}
+		lockedOut = err != nil
 		if summary := update.summary(); summary != "" {
 			c.options.Logger.TraceContext(ctx, "received network map: ", summary)
 		}

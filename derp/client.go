@@ -43,6 +43,7 @@ type Client struct {
 type regionConn struct {
 	region       *Region
 	cancel       context.CancelFunc
+	wake         chan struct{}
 	outgoing     outbox
 	lastUsed     time.Time
 	lastReceived time.Time
@@ -164,6 +165,10 @@ func (c *Client) CheckConnections() {
 	defer c.access.Unlock()
 	for _, relay := range c.active {
 		relay.outgoing.enqueue(pingFrame())
+		select {
+		case relay.wake <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -241,12 +246,13 @@ func (c *Client) open(id int) *regionConn {
 	relay := &regionConn{
 		region:   region,
 		cancel:   cancel,
+		wake:     make(chan struct{}, 1),
 		outgoing: make(outbox, queueCapacity),
 		lastUsed: time.Now(),
 	}
 	c.active[id] = relay
 	c.wait.Go(func() {
-		reconnect(ctx, c.options.Logger, region.RegionCode, func() error {
+		reconnect(ctx, c.options.Logger, region.RegionCode, relay.wake, func() error {
 			return c.serveRegion(ctx, relay)
 		})
 	})
@@ -288,6 +294,9 @@ func (c *Client) receive(relay *regionConn, packet *buf.Buffer) {
 	relay.lastReceived = now
 	if f[0] != recvPacket && f[0] != peerGone {
 		c.access.Unlock()
+		if f[0] == health && len(f.payload()) != 0 {
+			c.options.Logger.Warn("DERP ", relay.region.RegionID, " (", relay.region.RegionCode, "): ", string(f.payload()))
+		}
 		packet.Release()
 		return
 	}

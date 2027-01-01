@@ -213,7 +213,7 @@ func (c *Client) Start(ctx context.Context, options StartOptions) error {
 		disableIPv6: c.options.SystemInterface && !systemIPv6Available(),
 	}
 	if c.suspended.Load() {
-		n.transition(StateStopped, nil)
+		n.transition(StateStopped)
 	} else {
 		n.resume()
 	}

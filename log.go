@@ -34,6 +34,9 @@ func (n *node) logNetwork(config *configuration, exit string) {
 	case next.ExitNode != nil && previous.exitID() != next.exitID():
 		log.Info("using exit node ", peerName(next.ExitNode))
 	}
+	if next.filterProblem != "" && next.filterProblem != previous.filterProblem {
+		log.Error("ignored invalid packet filter entries: ", next.filterProblem)
+	}
 	if previous.Network == nil || len(config.routeChanges) != 0 {
 		log.Debug("selected ", len(config.device.Routes), " peer routes")
 	}

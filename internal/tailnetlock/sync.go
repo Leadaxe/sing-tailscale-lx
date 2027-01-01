@@ -81,9 +81,6 @@ type Offer struct {
 
 func (a *Authority) Merge(ctx context.Context, offer Offer) ([][]byte, error) {
 	current := a.active.Load()
-	if current == nil {
-		return nil, ErrUnverified
-	}
 	next := current
 	if len(offer.MissingAUMs) != 0 {
 		var err error

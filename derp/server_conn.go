@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/netip"
 	"regexp"
+	"sync"
 	"time"
 
 	"github.com/sagernet/sing-tailscale/key"
@@ -22,6 +23,10 @@ type serverConn struct {
 	cancel   context.CancelFunc
 	outgoing outbox
 	sources  map[key.NodePublic]struct{}
+
+	updateAccess sync.Mutex
+	updates      []byte
+	updated      chan struct{}
 }
 
 var validAppName = regexp.MustCompile(`^[ -~]{0,32}$`)
@@ -75,6 +80,7 @@ func (s *Server) accept(ctx context.Context, cancel context.CancelFunc, conn *se
 	conn.cancel = cancel
 	conn.headroom = keySize
 	conn.outgoing = make(outbox, queueCapacity)
+	conn.updated = make(chan struct{}, 1)
 	defer conn.outgoing.drain()
 	conn.sources = make(map[key.NodePublic]struct{})
 	conn.present = presence(conn.key, address, info, notIdeal)
@@ -115,6 +121,10 @@ func (c *serverConn) writeLoop(ctx context.Context, outgoing outbox) error {
 			return nil
 		case packet = <-outgoing:
 			f = packet.Bytes()
+		case <-c.updated:
+			c.updateAccess.Lock()
+			f, c.updates = c.updates, nil
+			c.updateAccess.Unlock()
 		case <-ticker.C:
 			if c.ackPings {
 				f = pingFrame()

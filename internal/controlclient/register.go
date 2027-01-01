@@ -13,13 +13,14 @@ import (
 var errRejected = E.New("registration rejected")
 
 type RegisterRequest struct {
-	NodeKey    key.NodePublic
-	OldNodeKey key.NodePublic `json:",omitzero"`
-	AuthKey    string         `json:"-"`
-	Expiry     time.Time      `json:",omitzero"`
-	Followup   string         `json:",omitempty"`
-	Hostinfo   *control.Hostinfo
-	Ephemeral  bool `json:",omitempty"`
+	NodeKey          key.NodePublic
+	OldNodeKey       key.NodePublic `json:",omitzero"`
+	AuthKey          string         `json:"-"`
+	Expiry           time.Time      `json:",omitzero"`
+	Followup         string         `json:",omitempty"`
+	Hostinfo         *control.Hostinfo
+	Ephemeral        bool   `json:",omitempty"`
+	NodeKeySignature []byte `json:",omitempty"`
 }
 
 type RegisterResponse struct {
@@ -28,6 +29,7 @@ type RegisterResponse struct {
 	NodeKeyExpired    bool
 	MachineAuthorized bool
 	AuthURL           string
+	NodeKeySignature  []byte
 }
 
 func (c *Client) Register(ctx context.Context, request RegisterRequest) (*RegisterResponse, error) {
@@ -38,17 +40,18 @@ func (c *Client) Register(ctx context.Context, request RegisterRequest) (*Regist
 	if err != nil {
 		return nil, err
 	}
+	if len(request.NodeKeySignature) == 0 {
+		request.NodeKeySignature = signature
+	}
 	registration := struct {
 		RegisterRequest
-		Version          int
-		Auth             *authentication `json:",omitempty"`
-		NLKey            string
-		NodeKeySignature []byte `json:",omitempty"`
+		Version int
+		Auth    *authentication `json:",omitempty"`
+		NLKey   string
 	}{
-		RegisterRequest:  request,
-		Version:          control.CapabilityVersion,
-		NLKey:            c.options.TailnetLock.PublicKey(),
-		NodeKeySignature: signature,
+		RegisterRequest: request,
+		Version:         control.CapabilityVersion,
+		NLKey:           c.options.TailnetLock.PublicKey(),
 	}
 	if authKey != "" {
 		registration.Auth = &authentication{AuthKey: authKey}
@@ -61,29 +64,16 @@ func (c *Client) Register(ctx context.Context, request RegisterRequest) (*Regist
 	case !request.OldNodeKey.IsZero():
 		c.options.Logger.TraceContext(ctx, "request node key rotation")
 	}
-	for {
-		var result struct {
-			RegisterResponse
-			Error            string
-			NodeKeySignature []byte
-		}
-		err = c.rpc(ctx, http.MethodPost, "/machine/register", registration, &result, request.OldNodeKey, request.NodeKey)
-		if err != nil {
-			return nil, E.Cause(err, "register node")
-		}
-		if result.Error != "" {
-			return nil, E.Cause(errRejected, "register node: ", result.Error)
-		}
-		if len(result.NodeKeySignature) == 0 {
-			return &result.RegisterResponse, nil
-		}
-		if len(registration.NodeKeySignature) != 0 {
-			return nil, E.New("node rotation signature rejected")
-		}
-		c.options.Logger.TraceContext(ctx, "sign node key rotation with Tailnet Lock")
-		registration.NodeKeySignature, err = c.options.TailnetLock.Rotate(request.OldNodeKey, request.NodeKey, result.NodeKeySignature)
-		if err != nil {
-			return nil, E.Cause(err, "rotate node signature")
-		}
+	var result struct {
+		RegisterResponse
+		Error string
 	}
+	err = c.rpc(ctx, http.MethodPost, "/machine/register", registration, &result, request.OldNodeKey, request.NodeKey)
+	if err != nil {
+		return nil, E.Cause(err, "register node")
+	}
+	if result.Error != "" {
+		return nil, E.Cause(errRejected, "register node: ", result.Error)
+	}
+	return &result.RegisterResponse, nil
 }

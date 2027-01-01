@@ -45,7 +45,7 @@ func (c *Client) PeerPath(publicKey key.NodePublic) PeerPath {
 }
 
 // Warnings returns what is wrong with the node: a rejected auth key, the messages of the control
-// server, the exit node that cannot be used and a failed Tailnet Lock check.
+// server and the exit node that cannot be used.
 func (s *Snapshot) Warnings() []string {
 	var warnings []string
 	if s.keyRejection != nil {
@@ -56,9 +56,6 @@ func (s *Snapshot) Warnings() []string {
 	}
 	if s.exitProblem != "" {
 		warnings = append(warnings, "exit node unavailable: "+s.exitProblem)
-	}
-	if s.LockError != nil {
-		warnings = append(warnings, s.LockError.Error())
 	}
 	return warnings
 }
@@ -79,7 +76,7 @@ func (c *Client) Login(ctx context.Context, authKey string) error {
 		n.pending, n.retry = nil, nil
 		n.authURL = ""
 		if n.state != StateRunning || n.session == nil {
-			n.transition(StateStarting, nil)
+			n.transition(StateStarting)
 		}
 		n.control.Login(false)
 		return nil

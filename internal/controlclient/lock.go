@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"net/http"
+	"time"
 
 	"github.com/sagernet/sing-tailscale/control"
 	"github.com/sagernet/sing-tailscale/internal/tailnetlock"
@@ -26,16 +27,13 @@ func (c *Client) syncLock(ctx context.Context, nodeKey key.NodePublic, info *loc
 	authority := c.options.TailnetLock
 	request := lockRequest{Version: control.CapabilityVersion, NodeKey: nodeKey, Head: authority.Head()}
 	disabled := info == nil || info.Disabled
-	if disabled && request.Head == "" {
+	if request.Head == "" && disabled || request.Head != "" && !disabled && request.Head == info.Head {
 		return nil
 	}
-	if !disabled {
-		if info.Head == "" {
-			return E.New("missing Tailnet Lock authority head")
-		}
-		if request.Head == info.Head {
-			return nil
-		}
+	rpc := func(path string, input, output any) error {
+		rpcCtx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		return c.rpc(rpcCtx, http.MethodGet, path, input, output, nodeKey)
 	}
 	if disabled || request.Head == "" {
 		c.options.Logger.TraceContext(ctx, "request Tailnet Lock bootstrap")
@@ -43,17 +41,23 @@ func (c *Client) syncLock(ctx context.Context, nodeKey key.NodePublic, info *loc
 			GenesisAUM        []byte
 			DisablementSecret []byte
 		}
-		err := c.rpc(ctx, http.MethodGet, "/machine/tka/bootstrap", request, &bootstrap, nodeKey)
+		err := rpc("/machine/tka/bootstrap", request, &bootstrap)
 		if err != nil {
 			return err
 		}
 		if disabled {
-			return authority.Disable(ctx, bootstrap.DisablementSecret)
+			err = authority.Disable(ctx, bootstrap.DisablementSecret)
+			if err == nil {
+				return nil
+			}
+			c.options.Logger.WarnContext(ctx, E.Cause(err, "disable Tailnet Lock"))
+		} else {
+			err = authority.Bootstrap(ctx, bootstrap.GenesisAUM)
+			if err != nil {
+				return err
+			}
+			request.Head = authority.Head()
 		}
-		if err = authority.Bootstrap(ctx, bootstrap.GenesisAUM); err != nil {
-			return err
-		}
-		request.Head = authority.Head()
 	}
 
 	offer := struct {
@@ -62,7 +66,7 @@ func (c *Client) syncLock(ctx context.Context, nodeKey key.NodePublic, info *loc
 	}{request, authority.Ancestors()}
 	var remote tailnetlock.Offer
 	c.options.Logger.TraceContext(ctx, "synchronize Tailnet Lock authority")
-	err := c.rpc(ctx, http.MethodGet, "/machine/tka/sync/offer", offer, &remote, nodeKey)
+	err := rpc("/machine/tka/sync/offer", offer, &remote)
 	if err != nil {
 		return err
 	}
@@ -79,32 +83,26 @@ func (c *Client) syncLock(ctx context.Context, nodeKey key.NodePublic, info *loc
 	var result struct {
 		Head string
 	}
-	err = c.rpc(ctx, http.MethodGet, "/machine/tka/sync/send", send, &result, nodeKey)
+	err = rpc("/machine/tka/sync/send", send, &result)
 	if err != nil {
 		return err
 	}
 	if result.Head != request.Head {
-		return E.New("Tailnet Lock authority has not converged")
+		c.options.Logger.WarnContext(ctx, "Tailnet Lock authority has not converged")
 	}
 	return nil
 }
 
-func (c *Client) verifyNodes(nodeKey key.NodePublic, network *control.NetworkMap) error {
-	if network.Self.Key != nodeKey {
-		return E.New("unexpected local node key")
-	}
-	self := tailnetlock.SignedNode{Key: nodeKey, Signature: network.Self.KeySignature}
+func (c *Client) filterPeers(network *control.NetworkMap) error {
+	self := tailnetlock.SignedNode{Key: network.Self.Key, Signature: network.Self.KeySignature}
 	peers := make([]tailnetlock.SignedNode, 0, len(network.Peers))
 	for _, peer := range network.Peers {
 		peers = append(peers, tailnetlock.SignedNode{Key: peer.Key, Signature: peer.KeySignature})
 	}
 	rejected, err := c.options.TailnetLock.VerifyNodes(self, peers)
-	if err != nil {
-		return err
-	}
 	if len(rejected) != 0 {
 		network.Peers = maps.Clone(network.Peers)
 		maps.DeleteFunc(network.Peers, func(_ int64, peer *control.Node) bool { return rejected[peer.Key] })
 	}
-	return nil
+	return err
 }

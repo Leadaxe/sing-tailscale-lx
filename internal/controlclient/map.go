@@ -44,6 +44,10 @@ type mapResponse struct {
 	healthResponse    // lx
 }
 
+func (m *mapResponse) incremental() bool {
+	return m.Node == nil && m.DERPMap == nil && m.DNSConfig == nil && m.Domain == "" && m.SSHPolicy == nil && m.TKAInfo == nil && m.Peers == nil
+}
+
 func (m *mapResponse) summary() string {
 	var fields []string
 	count := func(name string, n int) {
