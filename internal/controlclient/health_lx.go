@@ -57,10 +57,18 @@ func (h *healthState) apply(update *healthResponse) []string {
 	return warnings
 }
 
-// warnLockedOut keeps a failed check of Tailnet Lock among the warnings. Upstream
-// writes it to the log only, and the node is running with no peers it may reach.
-func warnLockedOut(network *control.NetworkMap, err error) {
-	if err != nil {
-		network.Health = append(slices.Clone(network.Health), "locked out by Tailnet Lock: "+err.Error())
+// warnLock adds to the warnings of this map what is wrong with Tailnet Lock.
+// Upstream writes it to the log only, and the node is running: without the
+// authority (head is empty) with every peer, signed or not.
+func warnLock(network *control.NetworkMap, lock *lockInfo, head string, err error) {
+	warning := ""
+	switch {
+	case err != nil:
+		warning = "locked out by Tailnet Lock: " + err.Error()
+	case lock != nil && !lock.Disabled && head == "":
+		warning = "Tailnet Lock signatures cannot be checked, unsigned nodes are not filtered out"
+	default:
+		return
 	}
+	network.Health = append(slices.Clone(network.Health), warning)
 }

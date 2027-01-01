@@ -5,8 +5,6 @@ import (
 	"errors"
 	"slices"
 	"testing"
-
-	"github.com/sagernet/sing-tailscale/control"
 )
 
 func TestHealthPatches(t *testing.T) {
@@ -31,11 +29,30 @@ func TestHealthPatches(t *testing.T) {
 	}
 }
 
-func TestLockedOutWarning(t *testing.T) {
-	network := &control.NetworkMap{Health: []string{"old"}}
-	warnLockedOut(network, nil)
-	warnLockedOut(network, errors.New("no signature"))
-	if !slices.Equal(network.Health, []string{"old", "locked out by Tailnet Lock: no signature"}) {
-		t.Fatalf("%q", network.Health)
+// The warning comes and goes with the state of the lock; nothing of it stays in
+// the stream of maps.
+func TestLockWarning(t *testing.T) {
+	const unchecked = "Tailnet Lock signatures cannot be checked, unsigned nodes are not filtered out"
+	stream := new(mapStream)
+	first := &mapResponse{healthResponse: healthResponse{Health: &[]string{"old"}}}
+	for i, step := range []struct {
+		lock *lockInfo
+		head string
+		err  error
+		want []string
+	}{
+		{nil, "", nil, []string{"old"}},
+		{&lockInfo{Disabled: true}, "", nil, []string{"old"}},
+		{&lockInfo{Head: "a"}, "", nil, []string{"old", unchecked}},
+		{&lockInfo{Head: "a"}, "a", nil, []string{"old"}},
+		{&lockInfo{Head: "a"}, "a", errors.New("no signature"), []string{"old", "locked out by Tailnet Lock: no signature"}},
+		{&lockInfo{Head: "a"}, "a", nil, []string{"old"}},
+	} {
+		network := stream.apply(first)
+		first = new(mapResponse)
+		warnLock(network, step.lock, step.head, step.err)
+		if !slices.Equal(network.Health, step.want) {
+			t.Fatalf("step %d: %q, want %q", i, network.Health, step.want)
+		}
 	}
 }
