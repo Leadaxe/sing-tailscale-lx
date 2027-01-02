@@ -59,25 +59,38 @@ func (p *Peer) Authenticated(remote wireguard.Source) {
 	p.access.Unlock()
 }
 
-func (p *Peer) SendInitiation(packet *buf.Buffer) error {
-	return p.Send([]*buf.Buffer{packet})
+func (p *Peer) SendInitiation(packet *buf.Buffer, discover bool) error {
+	var known path
+	if !discover {
+		p.access.Lock()
+		known = p.roaming
+		p.access.Unlock()
+	}
+	return p.send([]*buf.Buffer{packet}, known)
 }
 
-func (p *Peer) Send(packets []*buf.Buffer) error {
+func (p *Peer) Send(destination wireguard.Source, packets []*buf.Buffer) error {
+	var known path
+	if s, direct := destination.(*udpSource); direct {
+		known = s.path
+	}
+	return p.send(packets, known)
+}
+
+func (p *Peer) send(packets []*buf.Buffer, known path) error {
 	t := p.transport
 	active := t.active.Load()
 	now := time.Now()
 	p.access.Lock()
 	candidates := p.config.Endpoints
 	if p.config.WireGuardOnly {
-		roaming := p.roaming
 		p.access.Unlock()
 		if active == nil {
 			buf.ReleaseMulti(packets)
 			return net.ErrClosed
 		}
-		if roaming.address.IsValid() {
-			return active.sendUDP(roaming, packets)
+		if known.address.IsValid() {
+			return active.sendUDP(known, packets)
 		}
 		return active.sockets.send(packets, candidates...)
 	}

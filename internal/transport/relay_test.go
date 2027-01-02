@@ -130,7 +130,7 @@ func TestPeerRelay(t *testing.T) {
 		packet := options.NewBufferSize(len(payload))
 		packet.Write(payload)
 		options.PostReturn(packet)
-		if err := endpoint.Send([]*buf.Buffer{packet}); err != nil {
+		if err := endpoint.Send(nil, []*buf.Buffer{packet}); err != nil {
 			t.Fatal(err)
 		}
 		select {
